@@ -74,3 +74,7 @@ curl -s "https://registry.modelcontextprotocol.io/v0/servers?search=io.github.pa
 
 - Never commit `.env`, `config/*.env`, OAuth tokens, completion-tracking databases, or anything matching the patterns in `scripts/check-no-data.sh`.
 - Test fixtures must use mocked clients with synthetic data - no real task content, project IDs, or account identifiers from a live TickTick account.
+
+## Security
+
+Please do not open a public issue for credential, OAuth-flow, or token-leak issues. Use [GitHub's private vulnerability reporting](https://github.com/partymola/ticktick-mcp/security/advisories/new) instead.
