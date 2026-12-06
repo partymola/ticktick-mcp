@@ -4,6 +4,8 @@ Lives in its own module so every tool module can import the same singleton
 without pulling in heavyweight dependencies (config, OAuth client, etc.).
 """
 
+from importlib.metadata import version
+
 from mcp.server.mcpserver import MCPServer
 from mcp.server.mcpserver.utilities.func_metadata import ArgModelBase
 
@@ -23,4 +25,4 @@ from mcp.server.mcpserver.utilities.func_metadata import ArgModelBase
 # that reason; keep it that way.
 ArgModelBase.model_config["extra"] = "forbid"
 
-mcp = MCPServer("ticktick-server")
+mcp = MCPServer("ticktick-server", version=version("ticktick-mcp"))
