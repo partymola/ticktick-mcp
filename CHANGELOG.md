@@ -5,11 +5,19 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased]
+## [0.7.2] - 2026-12-07
+
+A small release: the container image moves to a newer Python, and a client can now see which version of the server it is talking to.
 
 ### Fixed
 
-- When a client connects, the server now tells it which version it is.
+- The server reports its version when a client connects. It sent an empty version before.
+
+### Packaging
+
+- The container image is built on Python 3.15.2 instead of 3.15.0, with `uv` 0.13.13.
+- `pydantic` is pinned to 2.14.4, the version the suite runs against. The locked `pydantic-core` is 2.50.5.
+- For contributors: CI now runs the pre-commit hook's data check on pull requests to `main` and on every push to `main`.
 
 ## [0.7.1] - 2026-11-14
 
@@ -239,7 +247,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Routable-reopen guidance: `ticktick_update_task` returns `outcome: "needs_project_id"` when the target id is not in local sync state (`get_by_id` returns `{}`, typical for a completed recurring-history occurrence) and no `projectId` was supplied - the projectId-less open-API update would silently no-op, so the tool skips the futile POST and asks for a `projectId` (which lets the reopen succeed) instead of dead-end retry advice.
 - Recurring reopen guard: `ticktick_update_task` returns `outcome: "reopen_no_effect"` (an error) when the only substantive change is `status:0` on a recurring task that has already rolled forward - such a "reopen" of the series id changes nothing and does not undo the completion, so it is refused with an explanation instead of reading as success. Updates that also change another field proceed unchanged.
 
-[Unreleased]: https://github.com/partymola/ticktick-mcp/compare/v0.7.1...HEAD
+[Unreleased]: https://github.com/partymola/ticktick-mcp/compare/v0.7.2...HEAD
+[0.7.2]: https://github.com/partymola/ticktick-mcp/compare/v0.7.1...v0.7.2
 [0.7.1]: https://github.com/partymola/ticktick-mcp/compare/v0.7.0...v0.7.1
 [0.7.0]: https://github.com/partymola/ticktick-mcp/compare/v0.6.2...v0.7.0
 [0.6.2]: https://github.com/partymola/ticktick-mcp/compare/v0.6.1...v0.6.2
