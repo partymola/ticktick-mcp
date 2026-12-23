@@ -320,8 +320,35 @@ class TestCreateTaskNoExtraFields:
 
 
 class TestCreateTaskTimezoneDefault:
-    def test_local_timezone_used_for_date_conversion(self, mock_client):
-        """When timeZone is not provided, get_localzone() should be used."""
+    @pytest.mark.parametrize(
+        "account, given, sent",
+        [
+            ("Pacific/Kiritimati", None, "2026-06-15T06:00:00+0000"),
+            ("Pacific/Pago_Pago", None, "2026-06-16T07:00:00+0000"),
+            ("Pacific/Kiritimati", "Pacific/Pago_Pago", "2026-06-16T07:00:00+0000"),
+        ],
+    )
+    def test_a_local_due_date_is_read_in_the_accounts_zone(self, mock_client, account, given, sent):
+        """No host zone gives the answer for both accounts."""
+        mock_client.time_zone = account
+        mock_client.task.builder = MagicMock(return_value={"title": "Task"})
+        with patch(
+            "ticktick_mcp.tools.task_tools.TickTickClientSingleton.get_client",
+            return_value=mock_client,
+        ):
+            run(
+                ticktick_create_task(
+                    title="Task",
+                    due_date="2026-06-15T20:00:00",
+                    expected_day_of_week="Monday",
+                    time_zone=given,
+                )
+            )
+        assert mock_client.task.create.call_args[0][0]["dueDate"] == sent
+
+    @pytest.mark.parametrize("unread", [None, ""])
+    def test_the_hosts_zone_is_used_when_the_accounts_cannot_be_read(self, mock_client, unread):
+        mock_client.time_zone = unread
         mock_client.task.builder = MagicMock(
             return_value={
                 "title": "Task",

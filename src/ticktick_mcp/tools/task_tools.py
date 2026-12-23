@@ -700,8 +700,8 @@ async def ticktick_create_task(
         due_date (str, optional): ISO 8601 due datetime.
         expected_day_of_week (str, optional): English weekday name. Required
             when ``due_date`` is set; mismatch returns an error.
-        time_zone (str, optional): IANA timezone. Defaults to the system
-            timezone for date conversion.
+        time_zone (str, optional): IANA timezone. A date without an offset
+            is read in it, or in the TickTick account's own zone if unset.
         reminders (list[str], optional): TickTick trigger strings, e.g.
             ``["TRIGGER:-PT30M"]``.
         repeat (str, optional): Recurrence rule (RFC 5545 RRULE).
@@ -755,7 +755,10 @@ async def ticktick_create_task(
             return _not_sent(f"The project list, needed to find {project_id!r},")
 
         # --- Date parsing first, so bad input surfaces with a clear error. ---
-        tz_for_dates = time_zone or _local_tz_name()
+        account_zone = getattr(client, "time_zone", None)
+        if not isinstance(account_zone, str):
+            account_zone = None
+        tz_for_dates = time_zone or account_zone or _local_tz_name()
         start_dt: Optional[datetime.datetime] = None
         due_dt: Optional[datetime.datetime] = None
         if start_date is not None:
