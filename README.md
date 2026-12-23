@@ -200,6 +200,8 @@ The TickTick account can be edited from the app on other devices while the serve
 
 A change to an existing task is different: update, complete, delete, move and make-subtask are built on what the sync returns. If it fails they send nothing and answer `outcome: "not_sent"`, so trying again is safe. If that keeps happening, restart the server: TickTick may have ended its session, and it signs in again only when it starts. If a restart does not help, run `ticktick-mcp auth` in a terminal to see why. Creating a task still works meanwhile, except in a project the server has not seen yet, which it needs a sync to look up.
 
+A change that fails on its way says in `outcome` whether to send it again: `not_sent` is safe to repeat, `refused` changed nothing, and `unknown` may have been made, so check first. When TickTick accepted a change but your tasks could not be read back after it, the reply is a success with a warning.
+
 ## Completion tracking: what the queue is for
 
 `ticktick_get_unprocessed_completions` lists tasks completed in a project that no agent has recorded handling yet, and `ticktick_mark_completion_processed` records one. The point of the queue is the completion you did not make: a task ticked off in the TickTick app, where the note explaining what happened is waiting to be read.

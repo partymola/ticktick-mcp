@@ -75,6 +75,8 @@ Each of these is a claim that is true of the code but lives where the suite as w
 - **A write that landed is a success with a warning, even when the sync after it fails** (`WriteLanded`). Pinned by `tests/test_write_landed.py`, which runs the real `TaskManager` over `tests/fake_account.py`, where only HTTP is faked.
 - **After that, nothing may be read from local state**, which still holds the task as it was. `send` returns that as its second value and each tool branches on it before any read. The reminder clear is skipped with the rest: it sends the whole task as last read, so it would undo the update it follows (`test_reminders_are_not_cleared_from_an_old_copy`).
 - **The freshness window ends too**, or the next read would serve the same old state as fresh (`test_the_next_read_refreshes`).
+- **An error on the write itself is one of three, in `outcome`**: `not_sent`, `refused` or `unknown`. It is read from the cause and never from the class, because `requests` raises one `ConnectionError` for a connection never made and for one lost after sending, and `urllib3` says "Cannot connect to proxy" for a proxy that dropped a request it had taken. Anything not recognised is `unknown`: a needless check costs a read, and a wrong "safe to try again" costs a second task. Pinned by `tests/test_write_failed.py`, which makes the errors with real sockets.
+- **An argument `ticktick-py` refuses before sending keeps its own message**, without an `outcome` (`test_an_argument_the_library_refuses_is_not_a_failed_write`).
 - **`ensure_fresh` must keep seeing a failed sync.** Do not make `client.sync` itself tolerant to get the same effect: the protected-task guard relies on that failure to refuse.
 
 ## Completion & update outcomes

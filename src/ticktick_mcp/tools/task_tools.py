@@ -49,7 +49,7 @@ from ..mcp_instance import mcp
 from ..projects import confirmed_project, is_known_project_id
 from ..projects import resolve_project_id as _resolve_project_id
 from ..verification import verify_mutation
-from ..writes import NOT_READ_BACK, send
+from ..writes import NOT_READ_BACK, WriteFailed, send
 
 logger = logging.getLogger(__name__)
 
@@ -714,7 +714,10 @@ async def ticktick_create_task(
         fire no reminder at all or all-day and so no timed one, a title
         character TickTick parses as a marker, and content longer than the
         compact preview.
-        On failure: ``{"error": "...", "status": "error"}``.
+        On failure: ``{"error": "...", "status": "error"}``. A call to
+        TickTick that failed adds ``outcome``: ``not_sent`` (safe to try
+        again), ``refused`` (nothing changed) or ``unknown`` (the task may
+        exist, so look for it before creating it again).
 
     Limitations:
         - ``builder()`` in ``ticktick-py`` sometimes omits dates,
@@ -814,7 +817,12 @@ async def ticktick_create_task(
         if time_zone is not None and "timeZone" not in task_dict:
             task_dict["timeZone"] = time_zone
 
-        created, synced = send(client.task.create, task_dict)
+        created, synced = send(
+            client.task.create,
+            task_dict,
+            check="A second call makes a second task, so look for this one with "
+            "ticktick_filter_tasks",
+        )
 
         warnings = [] if synced else [NOT_READ_BACK]
         warnings += verify_mutation("create", task_dict, created or {})
@@ -854,6 +862,8 @@ async def ticktick_create_task(
 
         return format_response(result)
 
+    except WriteFailed as exc:
+        return format_response(exc.reply)
     except ToolLogicError as exc:
         return format_response({"error": str(exc), "status": "error"})
     except ValueError as exc:
@@ -900,8 +910,9 @@ async def update_task(task_object: TaskObject) -> str:
         On failure: ``{"error": "...", "status": "error"}``. With
         ``outcome: "project_list_unverifiable"`` the project list could not
         be refreshed to confirm ``projectId``, so retry rather than
-        concluding the project is gone. With ``outcome: "not_sent"`` your
-        tasks could not be read first, so nothing was sent.
+        concluding the project is gone. ``not_sent``: nothing was
+        sent, so it is safe to try again. ``refused``: nothing changed.
+        ``unknown``: the update may have been made, so check first.
 
     Limitations:
         - A fetched task may be sent back whole. The fields this tool cannot
@@ -1114,7 +1125,12 @@ async def update_task(task_object: TaskObject) -> str:
             merged["reminders"] = [_normalise_reminder(r) for r in merged["reminders"]]
             merged["reminders"] = [r for r in merged["reminders"] if r is not None]
 
-        updated, synced = send(client.task.update, merged)
+        look = (
+            "Read the task with ticktick_get_by_id"
+            if existing
+            else "It was not among your open tasks, so look for it in the TickTick app"
+        )
+        updated, synced = send(client.task.update, merged, check=look)
 
         if not synced:
             # No re-read and no reminder clear: both work from local state,
@@ -1127,8 +1143,7 @@ async def update_task(task_object: TaskObject) -> str:
                 warnings.insert(
                     0,
                     "TickTick answered with nothing and your tasks could not be read back, so "
-                    "this update may not have applied. Read the task with ticktick_get_by_id "
-                    "before sending it again.",
+                    f"this update may not have applied. {look} before sending it again.",
                 )
             if explicit.get("reminders") == [] and (not existing or existing.get("reminders")):
                 warnings.append(
@@ -1186,6 +1201,8 @@ async def update_task(task_object: TaskObject) -> str:
 
         return format_response(result)
 
+    except WriteFailed as exc:
+        return format_response(exc.reply)
     except ToolLogicError as exc:
         return format_response({"error": str(exc), "status": "error"})
     except Exception as exc:
@@ -1228,6 +1245,9 @@ async def ticktick_delete_tasks(
         returned as ``status="not_found"`` with ``missing_ids`` /
         ``invalid_ids`` arrays. Partial success surfaces ``warnings``.
         Empty input: ``{"status": "error", "message": "No task IDs..."}``.
+        On failure: ``{"error": "...", "status": "error"}``, with
+        ``outcome`` ``not_sent`` (safe to try again), ``refused`` (nothing
+        changed) or ``unknown`` (they may be deleted, so check first).
 
     Agent Usage Guide:
         - For tasks already completed in TickTick, supply ``project_id``
@@ -1303,7 +1323,11 @@ async def ticktick_delete_tasks(
                     subtasks[sub] = {"id": sub, "title": title} if title else {"id": sub}
 
         payload = tasks_to_delete[0] if input_was_string else tasks_to_delete
-        api_response, synced = send(client.task.delete, payload)
+        api_response, synced = send(
+            client.task.delete,
+            payload,
+            check="Read each task with ticktick_get_by_id (an empty answer means it was deleted)",
+        )
 
         result: dict[str, Any] = {
             "status": "success",
@@ -1322,8 +1346,8 @@ async def ticktick_delete_tasks(
             result["warnings"] = "; ".join(warning_parts)
         return format_response(result)
 
-    except ConnectionError as exc:
-        return format_response({"error": str(exc), "status": "error"})
+    except WriteFailed as exc:
+        return format_response(exc.reply)
     except Exception as exc:
         logger.error("ticktick_delete_tasks failed: %s", exc, exc_info=True)
         return format_response({"error": str(exc), "status": "error"})
@@ -1433,7 +1457,10 @@ async def ticktick_complete_task(task_id: str) -> str:
         wherever nothing was recorded: every recurring completion,
         ``outcome: "uncertain"``, and one that could not be read back.
         Missing task: ``{"status": "not_found", "error": "..."}``.
-        Other failures: ``{"error": "...", "status": "error"}``.
+        Other failures: ``{"error": "...", "status": "error"}``, with
+        ``outcome`` ``not_sent`` (safe to try again), ``refused`` (nothing
+        changed) or ``unknown`` (it may be completed, so check first:
+        completing a recurring task twice skips an occurrence).
 
     Limitations:
         - Once completed, the ``content`` field becomes immutable.
@@ -1471,7 +1498,16 @@ async def ticktick_complete_task(task_id: str) -> str:
             )
 
         recurring = _is_recurring(task_obj)
-        _, synced = send(client.task.complete, task_obj)
+        date = task_obj.get("dueDate") or task_obj.get("startDate")
+        check = (
+            "Completing it twice would skip an occurrence, so read the task with "
+            "ticktick_get_by_id and see whether it "
+            f"{f'has moved on from {date}' if date else 'is still there'} (an empty answer "
+            "means it was completed and no occurrence is left)"
+            if recurring
+            else "Read the task with ticktick_get_by_id (an empty answer means it was completed)"
+        )
+        _, synced = send(client.task.complete, task_obj, check=check)
 
         if not synced:
             # Not recorded: the empty reply does not show whether it took, and a
@@ -1535,6 +1571,8 @@ async def ticktick_complete_task(task_id: str) -> str:
             ]
         return format_response(result)
 
+    except WriteFailed as exc:
+        return format_response(exc.reply)
     except Exception as exc:
         logger.error("ticktick_complete_task failed: %s", exc, exc_info=True)
         return format_response({"error": str(exc), "status": "error"})
@@ -1560,7 +1598,9 @@ async def ticktick_move_task(task_id: str, new_project_id: str) -> str:
         cannot be looked up locally, the move is still attempted.
         Missing source task (no projectId field):
         ``{"status": "not_found", ...}``.
-        Other failures: ``{"error": "...", "status": "error"}``.
+        Other failures: ``{"error": "...", "status": "error"}``, with
+        ``outcome`` ``not_sent`` (safe to try again), ``refused`` (nothing
+        changed) or ``unknown`` (it may have moved, so check first).
 
     Example:
         ticktick_move_task(
@@ -1613,6 +1653,8 @@ async def ticktick_move_task(task_id: str, new_project_id: str) -> str:
             }
         return format_response(moved if isinstance(moved, dict) else {"result": moved})
 
+    except WriteFailed as exc:
+        return format_response(exc.reply)
     except Exception as exc:
         logger.error("ticktick_move_task failed: %s", exc, exc_info=True)
         return format_response(
@@ -1643,6 +1685,9 @@ async def ticktick_make_subtask(parent_task_id: str, child_task_id: str) -> str:
         Missing child / parent: ``{"status": "not_found", "error": "..."}``.
         Cross-project: ``{"error": "...same project...",
         "child_project": "...", "parent_project": "..."}``.
+        Other failures: ``{"error": "...", "status": "error"}``, with
+        ``outcome`` ``not_sent`` (safe to try again), ``refused`` (nothing
+        changed) or ``unknown`` (it may be nested, so check first).
 
     Example:
         ticktick_make_subtask(
@@ -1731,6 +1776,8 @@ async def ticktick_make_subtask(parent_task_id: str, child_task_id: str) -> str:
             }
         )
 
+    except WriteFailed as exc:
+        return format_response(exc.reply)
     except Exception as exc:
         logger.error("ticktick_make_subtask failed: %s", exc, exc_info=True)
         return format_response({"error": str(exc), "status": "error"})
