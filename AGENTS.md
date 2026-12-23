@@ -42,6 +42,8 @@ That makes deleting the cache a destructive act, so it is gated on classificatio
 
   The consequence for anyone editing this code: **the `fchmod` tightening, the OAuth-cache narrowing and the directory mode are pinned on the POSIX legs alone.** Delete the `fchmod` block outright and the Windows leg still comes back green, so a green Windows run is not evidence about the credential files' posture - only a POSIX run is.
 
+- **The client secret and the OAuth code never leave `client.py` in text.** `ticktick-py` sends both in the token request's query string, so `requests` puts them in its error and `urllib3` in every retry line. `last_error()` is redacted when it is stored, because the tool reply and the `auth` command both print it. The log is covered by a filter on this module's logger, which redacts the traceback too, and on the two `urllib3` loggers that write the URL. **The filter sits on each named logger, not on `urllib3`**: a parent logger's filter never sees a child's records. Pinned by `tests/test_oauth_redaction.py`, which drives the real `requests` and `urllib3` against a closed loopback port, so a `urllib3` upgrade that renames a logger fails there.
+
 ### Seams the test suite does not cross
 
 Each of these is a claim that is true of the code but lives where the suite as written does not reach it. Check them by execution, not by reading, whenever they change.

@@ -13,6 +13,7 @@ not all re-attempt authentication.
 import json
 import logging
 import os
+import re
 import time
 from typing import Optional
 
@@ -29,6 +30,30 @@ from .config import (
 )
 
 logger = logging.getLogger(__name__)
+
+_CREDENTIAL_PARAMETER = re.compile(r"\b(client_secret|code)=[^&\s]+")
+
+
+def _redact(text: str) -> str:
+    """Blank the credentials ticktick-py puts in the token request's URL."""
+    return _CREDENTIAL_PARAMETER.sub(r"\1=[redacted]", text)
+
+
+class _RedactCredentials(logging.Filter):
+    """Redact a record's message and traceback before any handler formats them."""
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        record.msg, record.args = _redact(record.getMessage()), None
+        if record.exc_info:
+            record.exc_text = _redact(logging.Formatter().formatException(record.exc_info))
+            record.exc_info = None
+        return True
+
+
+# A logger's filter does not see its children's records, so each logger that
+# writes the URL is named: urllib3 logs it on every retry.
+for _name in (__name__, "urllib3.connectionpool", "urllib3.util.retry"):
+    logging.getLogger(_name).addFilter(_RedactCredentials())
 
 
 class TickTickHTTPError(RuntimeError):
@@ -277,7 +302,7 @@ class TickTickClientSingleton:
             logger.error("Failed to initialise TickTick client: %s", exc, exc_info=True)
             cls._instance = None
             cls._last_failure_monotonic = time.monotonic()
-            cls._last_error = str(exc)
+            cls._last_error = _redact(str(exc))
             cls._last_status = _status_of(exc)
 
         return cls._instance

@@ -5,6 +5,12 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Security
+
+- A failed TickTick authorisation no longer shows your client secret or the one-time code. Both appeared in the error text, the tool reply and the log. **If you have shared such an error or a log holding one, reset the client secret at developer.ticktick.com.**
+
 ## [0.7.2] - 2026-12-07
 
 A small release: the container image moves to a newer Python, and a client can now see which version of the server it is talking to.
