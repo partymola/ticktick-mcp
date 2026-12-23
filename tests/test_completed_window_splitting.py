@@ -83,14 +83,17 @@ def _client(fake, account_zone="Europe/London"):
     return client
 
 
-def _fetch(fake, start, end, tz_info=None):
+def _fetch(fake, start, end, zone="Europe/London"):
+    """As the tools do, with the zone on the window: one without it is trimmed
+    by the host's days, whatever days were asked for."""
+    tz = ZoneInfo(zone)
     with patch(
         "ticktick_mcp.tools.filter_tools.TickTickClientSingleton.get_client",
         return_value=_client(fake),
     ):
         return asyncio.run(
             TaskFilterer()._fetch_tasks_by_status(
-                "completed", PeriodFilter(start_date=start, end_date=end), tz_info
+                "completed", PeriodFilter(start_date=start, end_date=end, tz=tz), tz
             )
         )
 
@@ -129,7 +132,7 @@ class TestAFullAnswerIsSplit:
         starts at 04:00 UTC in August, not London's 23:00."""
         fake = FakeV2(_completions(AUGUST, 15))
 
-        _fetch(fake, "2026-08-01", "2026-08-30", ZoneInfo("America/New_York"))
+        _fetch(fake, "2026-08-01", "2026-08-30", "America/New_York")
 
         assert len(fake.requests) > 1
         assert {r["from"][-8:] for r in fake.requests} == {"04:00:00"}
