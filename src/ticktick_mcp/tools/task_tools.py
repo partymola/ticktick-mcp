@@ -704,7 +704,8 @@ async def ticktick_create_task(
             is read in it, or in the TickTick account's own zone if unset.
         reminders (list[str], optional): TickTick trigger strings, e.g.
             ``["TRIGGER:-PT30M"]``.
-        repeat (str, optional): Recurrence rule (RFC 5545 RRULE).
+        repeat (str, optional): Recurrence rule (RFC 5545), with its
+            ``RRULE:`` prefix, e.g. ``"RRULE:FREQ=WEEKLY;BYDAY=MO"``.
         priority (int, optional): 0=None, 1=Low, 3=Medium, 5=High.
         sort_order (int, optional): Position within project.
         items (list[dict], optional): Subtask items.
@@ -810,6 +811,11 @@ async def ticktick_create_task(
 
         task_dict = client.task.builder(**builder_kwargs)
 
+        # The names a task holds these under, not the builder's.
+        for name, field in (("allDay", "isAllDay"), ("repeat", "repeatFlag")):
+            if name in task_dict:
+                task_dict[field] = task_dict.pop(name)
+
         # --- Re-populate fields the builder may have dropped ---
         if start_dt is not None and not task_dict.get("startDate"):
             task_dict["startDate"] = convert_date_to_tick_tick_format(start_dt, tz_for_dates)
@@ -837,7 +843,6 @@ async def ticktick_create_task(
         # that is the case they cannot already know about.
         landed_all_day = bool(
             all_day
-            or task_dict.get("allDay")
             or task_dict.get("isAllDay")
             or (isinstance(created, dict) and (created.get("isAllDay") or created.get("allDay")))
         )

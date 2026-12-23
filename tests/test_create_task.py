@@ -8,6 +8,8 @@ import pytest
 
 from ticktick_mcp.tools.task_tools import ticktick_create_task
 
+from .fake_account import FakeAccount
+
 
 def run(coro):
     """Helper to run an async function synchronously."""
@@ -314,6 +316,54 @@ class TestCreateTaskNoExtraFields:
 
         created_dict = mock_client.task.create.call_args[0][0]
         assert "priority" not in created_dict
+
+
+# --- Tests: What reaches TickTick, through the real builder ---
+
+
+def _sent(**fields):
+    account = FakeAccount()
+    with patch(
+        "ticktick_mcp.tools.task_tools.TickTickClientSingleton.get_client", return_value=account
+    ):
+        reply = json.loads(run(ticktick_create_task(title="Task", **fields)))
+    ((path, body),) = account.sent
+    assert path == "/open/v1/task"
+    assert not {"repeat", "allDay"} & body.keys()
+    return body, " ".join(reply.get("_verification_warnings", []))
+
+
+MONDAY = {"due_date": "2026-06-15T09:00:00Z", "expected_day_of_week": "Monday"}
+MIDNIGHT = {"due_date": "2026-06-15T00:00:00", "expected_day_of_week": "Monday"}
+
+
+class TestTheBodySent:
+    """The builder's own names, ``repeat`` and ``allDay``, are not the ones a
+    task holds, and an update has to translate them too."""
+
+    def test_a_repeat_rule_is_sent_as_repeat_flag(self):
+        body, warnings = _sent(repeat="RRULE:FREQ=DAILY", **MONDAY)
+        assert body["repeatFlag"] == "RRULE:FREQ=DAILY"
+        assert "repeat" not in warnings
+
+    @pytest.mark.parametrize("all_day", [True, False])
+    def test_all_day_is_sent_as_is_all_day(self, all_day):
+        body, warnings = _sent(all_day=all_day, **MONDAY)
+        assert body["isAllDay"] is all_day
+        assert ("Task is all-day" in warnings) is all_day
+
+    @pytest.mark.parametrize(
+        "start, due, all_day",
+        [("2026-06-15T00:00:00", MIDNIGHT, True), ("2026-06-15T08:00:00", MONDAY, False)],
+    )
+    def test_what_the_builder_works_out_is_sent_as_is_all_day(self, start, due, all_day):
+        body, warnings = _sent(start_date=start, **due)
+        assert body["isAllDay"] is all_day
+        assert ("Task is all-day" in warnings) is all_day
+
+    def test_neither_is_sent_unasked(self):
+        body, _ = _sent()
+        assert not {"repeatFlag", "isAllDay"} & body.keys()
 
 
 # --- Tests: Default timezone fallback ---
