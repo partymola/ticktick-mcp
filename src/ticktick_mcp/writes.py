@@ -42,14 +42,14 @@ def send(
     how the caller finds out whether it landed all the same. Raises
     ``WriteItemsFailed`` when TickTick refused some of a batch.
     """
+    # Whatever comes of it, an earlier sync says nothing about what follows,
+    # and ticktick-py's own does not go through the freshness clock.
+    reset_freshness_state()
     try:
         return write(*args), True
     except WriteLanded as landed:
-        reset_freshness_state()
         return landed.response, False
-    except WriteItemsFailed as failure:
-        if failure.refresh_error is not None:
-            reset_freshness_state()
+    except WriteItemsFailed:
         raise
     except Exception as exc:
         # ticktick-py checks its arguments before sending anything. Some of
@@ -86,8 +86,6 @@ def _failure(exc: Exception, check: str) -> WriteFailed:
             "not_sent",
             f"TickTick could not be reached, so nothing was sent. It is safe to try again. ({exc})",
         )
-    # The caller's next read is the check this asks for.
-    reset_freshness_state()
     return WriteFailed(
         "unknown",
         "No good answer came back, so TickTick may have made this change or may not. "

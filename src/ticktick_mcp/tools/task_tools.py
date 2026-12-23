@@ -1968,11 +1968,8 @@ async def ticktick_get_all(search: str, detail: str = DETAIL_COMPACT) -> str:
             )
 
         client = TickTickClientSingleton.get_client()
-        # Deliberately a raw sync rather than ensure_fresh: this tool reports
-        # the underlying failure to the caller, and ensure_fresh is fail-soft
-        # so it swallows the reason. The cost is that the throttle clock is not
-        # updated, so a read immediately after this one syncs again.
-        client.sync()
+        if not ensure_fresh(client, force=True):
+            return format_response({"error": last_error(), "status": "error"})
 
         if key == "projects":
             projects = list(client.state.get("projects", []) or [])

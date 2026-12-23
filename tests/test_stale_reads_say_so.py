@@ -13,6 +13,8 @@ import pytest
 from ticktick_mcp.compact import DEFAULT_CHAR_BUDGET, render_task_list
 from ticktick_mcp.tools.filter_tools import ticktick_filter_tasks
 from ticktick_mcp.tools.task_tools import (
+    ticktick_create_task,
+    ticktick_get_all,
     ticktick_get_by_id,
     ticktick_get_tasks_from_project,
     update_task,
@@ -114,6 +116,55 @@ def test_a_task_missing_from_an_old_copy_is_an_error(stale):
     result = run(stale, ticktick_get_by_id("t9"))
     assert result["status"] == "error"
     assert "earlier copy" in result["error"]
+
+
+class Flaky(FakeAccount):
+    """Answers a sync, or not, as the test says."""
+
+    down = False
+
+    def sync(self):
+        if self.down:
+            raise RuntimeError("Could Not Complete Request (HTTP 429)")
+        super().sync()
+
+
+def _title(fake):
+    return run(fake, ticktick_get_by_id("t1"))
+
+
+def test_a_good_get_all_ends_the_staleness():
+    fake = Flaky(task())
+    fake.down = True
+    assert "_stale_note" in _title(fake)
+    fake.down = False
+    run(fake, ticktick_get_all("projects"))
+    assert "_stale_note" not in _title(fake)
+
+
+def test_a_failed_get_all_starts_it():
+    fake = Flaky(task())
+    assert "_stale_note" not in _title(fake)
+    fake.server["t1"]["title"] = "Edited in the app"
+    fake.down = True
+    assert "HTTP 429" in run(fake, ticktick_get_all("projects"))["error"]
+    assert "_stale_note" in _title(fake)
+
+
+def test_a_write_that_was_read_back_ends_the_staleness():
+    fake = Flaky(task())
+    fake.down = True
+    assert "_stale_note" in _title(fake)
+    fake.down = False
+    run(fake, ticktick_create_task(title="New", project_id="p1"))
+    assert "_stale_note" not in run(fake, ticktick_get_by_id("new1"))
+
+
+def test_a_get_all_serves_the_read_after_it():
+    fake = FakeAccount(task())
+    run(fake, ticktick_get_all("tags"))
+    run(fake, ticktick_get_by_id("t1"))
+    assert fake.calls["sync"] == 1
 
 
 def test_a_fresh_copy_answers_as_before():

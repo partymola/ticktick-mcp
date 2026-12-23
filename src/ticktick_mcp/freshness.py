@@ -53,7 +53,7 @@ def _ttl_seconds() -> float:
 
 
 def reset_freshness_state() -> None:
-    """Make the next read sync, because local state is known to be behind."""
+    """Make the next read sync, because what the last one found no longer holds."""
     global _last_sync_monotonic, _last_fail_monotonic
     _last_sync_monotonic = None
     _last_fail_monotonic = None

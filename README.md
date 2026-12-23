@@ -182,7 +182,7 @@ If two projects share a name, the call fails and names both IDs rather than pick
 
 Four tools confirm the reference before using it rather than passing on one they cannot place. The two completion-tracking tools do it because that value is the key their local database is written under, and an unresolvable one would write a row no later lookup by ID can find. `ticktick_filter_tasks` does it because it filters locally, so an unknown project would otherwise come back as an empty list, which reads as "no tasks match" rather than "no such project". `ticktick_update_task` does it because TickTick answers an update it cannot route with an empty reply and changes nothing. All four separate the two failures: if the project list could not be refreshed to check, they say so (`outcome: "project_list_unverifiable"`) instead of claiming the project does not exist.
 
-In the remaining tools an unrecognised value is passed on unchanged. `ticktick_get_tasks_from_project` and `ticktick_move_task` then fail in the client library's own local lookup, before any request is sent; `ticktick_create_task` and `ticktick_delete_tasks` send it to TickTick if they use it at all.
+In the remaining tools an unrecognised value is passed on unchanged. `ticktick_get_tasks_from_project` and `ticktick_move_task` then fail in the client library's own local lookup, before any request is sent; `ticktick_create_task` and `ticktick_delete_tasks` send it to TickTick if they use it at all. The exception is creating a task when the project list could not be refreshed: the value may be a name the server cannot look up, so nothing is sent and the reply is `outcome: "not_sent"`.
 
 ## Listing tasks: compact by default
 
