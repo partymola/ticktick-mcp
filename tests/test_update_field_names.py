@@ -126,10 +126,11 @@ def test_a_weekday_that_is_given_is_still_checked(client):
     client.task.update.assert_not_called()
 
 
-@pytest.mark.parametrize("stored", [STORED["dueDate"], None])
-def test_a_due_date_nobody_can_read_needs_its_weekday(client, stored):
+@pytest.mark.parametrize("stored", ["whenever", None])
+def test_a_due_date_a_task_does_not_plainly_have_needs_its_weekday(client, stored):
     client.get_by_id.side_effect = lambda i, *a, **k: {**STORED, "dueDate": stored}
-    assert "expectedDayOfWeek is missing" in _update(dueDate="whenever")["error"]
+    assert "expectedDayOfWeek is missing" in _update(dueDate=DUE)["error"]
+    assert "expectedDayOfWeek is missing" in _update(dueDate="")["error"]
 
 
 def test_a_snake_case_due_date_is_checked_against_its_weekday(client):

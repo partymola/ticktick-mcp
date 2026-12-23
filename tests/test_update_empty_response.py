@@ -162,7 +162,6 @@ class TestWhatAnEmptyResponseMayClaim:
             ({"content": "New"}, {"content": "New, as the server rewrote it"}),
             (MONDAY, {"dueDate": "2026-06-22T00:00:00.000+0000"}),
             (MONDAY, {"dueDate": None}),
-            ({"startDate": "whenever"}, {"startDate": "2026-06-22T00:00:00.000+0000"}),
             ({"startDate": "0001-01-01T00:00:00+14:00"}, {"startDate": "0001-01-01T00:00:00Z"}),
             ({"reminders": ["TRIGGER:-PT5M"]}, {"reminders": []}),
             ({"tags": ["work", "home"]}, {"tags": ["work"]}),
@@ -171,7 +170,8 @@ class TestWhatAnEmptyResponseMayClaim:
                 {"items": [{"title": "a"}, {"title": "b"}]},
                 {"items": [{"title": "a"}, {"title": "c"}]},
             ),
-            ({"startDate": "whenever"}, {"startDate": "some day"}),
+            ({"startDate": "2026-06-22T00:00:00Z"}, {"startDate": "some day"}),
+            ({"startDate": "2026-06-22T00:00:00Z"}, {"startDate": "2026-06-22T00:00:00"}),
         ],
     )
     def test_a_field_that_changed_to_something_else_is_named(self, mock_client, asked, landed):
@@ -216,7 +216,7 @@ class TestWhatAnEmptyResponseMayClaim:
     @pytest.mark.parametrize(
         "local, stored",
         [
-            ("2026-10-25T01:30:00", "2026-10-25T00:30:00.000+0000"),
+            ("2026-10-25T01:30:00", "2026-10-25T01:30:00.000+0000"),  # the second 01:30
             ("2026-03-29T01:30:00", "2026-03-29T01:30:00.000+0000"),
         ],
     )
@@ -225,12 +225,6 @@ class TestWhatAnEmptyResponseMayClaim:
     ):
         after = {**BEFORE, "startDate": stored}
         assert self._update(mock_client, BEFORE, after, startDate=local)["outcome"] == "updated"
-
-    @pytest.mark.parametrize("zone", [None, "Not/AZone"])
-    def test_a_local_time_with_no_zone_to_read_it_in_is_unconfirmed(self, mock_client, zone):
-        after = {**BEFORE, "timeZone": zone, "startDate": "2026-06-22T19:45:00.000+0000"}
-        result = self._update(mock_client, BEFORE, after, startDate="2026-06-22T19:45:00")
-        assert result["outcome"] == "unconfirmed"
 
     def test_a_null_for_reminders_asks_for_nothing(self, mock_client):
         after = {**BEFORE, "title": "New"}

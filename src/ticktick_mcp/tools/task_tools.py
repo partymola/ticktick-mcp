@@ -440,6 +440,25 @@ def _local_tz_name() -> str:
     return getattr(local, "key", None) or str(local)
 
 
+def _date_zone(client, *given: Any) -> str:
+    """The zone a date without an offset is read in: the first of ``given``
+    that is set, then the account's, then the host's."""
+    zones = (*given, getattr(client, "time_zone", None))
+    return next((zone for zone in zones if zone), None) or _local_tz_name()
+
+
+def _to_ticktick_date(value: datetime.datetime, zone: str, field_name: str) -> str:
+    """``value`` as TickTick takes a date, one without an offset read in ``zone``."""
+    try:
+        return convert_date_to_tick_tick_format(value, zone)
+    except KeyError as exc:  # pytz's error for a name it does not have
+        raise ToolLogicError(
+            f"{field_name} has no offset, and the time zone it would be read in, {zone!r}, is "
+            "not a known one. Give the date an offset such as +01:00, or set a valid IANA "
+            "time zone. Nothing was changed."
+        ) from exc
+
+
 # --- Day-of-week validation ---
 
 
@@ -511,6 +530,15 @@ def _parse_iso_to_datetime(value: str, field_name: str) -> datetime.datetime:
         raise ValueError(f"Invalid date format for {field_name}: {value!r}") from exc
 
 
+def _with_offset(value: Any, zone: str, field_name: str) -> Any:
+    """``value`` as it is if it says its offset or is empty, else read in ``zone``."""
+    if not value:
+        return value
+    is_date = isinstance(value, datetime.datetime)
+    parsed = value if is_date else _parse_iso_to_datetime(value, field_name)
+    return value if parsed.tzinfo else _to_ticktick_date(parsed, zone, field_name)
+
+
 def _normalise_reminder(reminder: Any) -> Optional[str]:
     """Reduce a reminder of either form to its trigger string."""
     if isinstance(reminder, str):
@@ -566,17 +594,11 @@ def _forget_completion(task_id: str) -> bool:
         return False
 
 
-def _instant(value: Any, zone: Any) -> Optional[datetime.datetime]:
-    """A date string as a moment in UTC, one without an offset read in ``zone``.
-
-    In UTC because Python calls two equal moments different when either falls
-    in the hour a clock change repeats or skips.
-    """
+def _instant(value: Any) -> Optional[datetime.datetime]:
+    """A date string as a moment to compare, or ``None`` if it is not one."""
     try:
-        parsed = datetime.datetime.fromisoformat(value)
-        aware = parsed if parsed.tzinfo else parsed.replace(tzinfo=ZoneInfo(zone))
-        return aware.astimezone(datetime.timezone.utc)
-    except (TypeError, ValueError, OverflowError, ZoneInfoNotFoundError):
+        return datetime.datetime.fromisoformat(value)
+    except (TypeError, ValueError):
         return None
 
 
@@ -588,8 +610,7 @@ def _shows(task: dict, field: str, asked: Any) -> bool:
     if not asked or not held:
         return not asked and not held
     if field in ("startDate", "dueDate"):
-        moment = _instant(asked, task.get("timeZone"))
-        return moment is not None and moment == _instant(held, task.get("timeZone"))
+        return _instant(asked) == _instant(held)
     if field == "reminders":
         return {_normalise_reminder(r) for r in asked} == {_normalise_reminder(r) for r in held}
     if field == "tags":  # stored in lowercase
@@ -756,16 +777,16 @@ async def ticktick_create_task(
             return _not_sent(f"The project list, needed to find {project_id!r},")
 
         # --- Date parsing first, so bad input surfaces with a clear error. ---
-        account_zone = getattr(client, "time_zone", None)
-        if not isinstance(account_zone, str):
-            account_zone = None
-        tz_for_dates = time_zone or account_zone or _local_tz_name()
+        zone = _date_zone(client, time_zone)
         start_dt: Optional[datetime.datetime] = None
         due_dt: Optional[datetime.datetime] = None
+        dates: dict[str, str] = {}
         if start_date is not None:
             start_dt = _parse_iso_to_datetime(start_date, "start_date")
+            dates["startDate"] = _to_ticktick_date(start_dt, zone, "start_date")
         if due_date is not None:
             due_dt = _parse_iso_to_datetime(due_date, "due_date")
+            dates["dueDate"] = _to_ticktick_date(due_dt, zone, "due_date")
 
         # --- Day-of-week validation (before any network I/O) ---
         if due_date is not None:
@@ -817,10 +838,9 @@ async def ticktick_create_task(
                 task_dict[field] = task_dict.pop(name)
 
         # --- Re-populate fields the builder may have dropped ---
-        if start_dt is not None and not task_dict.get("startDate"):
-            task_dict["startDate"] = convert_date_to_tick_tick_format(start_dt, tz_for_dates)
-        if due_dt is not None and not task_dict.get("dueDate"):
-            task_dict["dueDate"] = convert_date_to_tick_tick_format(due_dt, tz_for_dates)
+        for field, value in dates.items():
+            if not task_dict.get(field):
+                task_dict[field] = value
         if reminders is not None and "reminders" not in task_dict:
             task_dict["reminders"] = reminders
         if priority is not None and "priority" not in task_dict:
@@ -899,7 +919,11 @@ async def update_task(task_object: TaskObject) -> str:
         task_object (TaskObject): Must include ``id``. All other fields
             are optional; set only the ones you want to change. When
             ``dueDate`` is set you must also set ``expectedDayOfWeek``,
-            unless it is the date the task already has.
+            unless it is the date the task already has. A date without an
+            offset is read in ``timeZone`` if you send one, else in the
+            task's own zone, else in the TickTick account's. A task that is
+            not among your open ones cannot be looked up, and
+            ``_verification_warnings`` then names the zone used.
             Names may be camelCase or snake_case (``dueDate`` or
             ``due_date``). A name that is not a task field is an error, and
             nothing is changed. ``projectId`` takes a project's ID or name;
@@ -1001,11 +1025,24 @@ async def update_task(task_object: TaskObject) -> str:
                 {"error": f"Task not found: {task_object.id}", "status": "error"}
             )
 
+        # TickTick would store a date without an offset as UTC.
+        zone = _date_zone(client, task_object.timeZone, existing.get("timeZone"))
+        guessed = []
+        for field in ("startDate", "dueDate"):
+            written = getattr(task_object, field)
+            read = _with_offset(written, zone, field)
+            if read != written:
+                setattr(task_object, field, read)
+                if not existing and not task_object.timeZone:
+                    guessed.append(
+                        f"{field}: read in {zone}, because the task's own time zone could not "
+                        "be looked up. Send it with an offset or timeZone if that is wrong."
+                    )
+
         # The date the task already has is not one the caller worked out.
         if task_object.dueDate is not None and not task_object.expectedDayOfWeek:
-            zone = existing.get("timeZone")
-            due = _instant(task_object.dueDate, task_object.timeZone or zone)
-            if due is None or due != _instant(existing.get("dueDate"), zone):
+            due = _instant(task_object.dueDate)
+            if due is None or due != _instant(existing.get("dueDate")):
                 return format_response(
                     {
                         "error": (
@@ -1036,7 +1073,7 @@ async def update_task(task_object: TaskObject) -> str:
                     "status": "error",
                 }
             )
-        warnings = [
+        warnings = guessed + [
             f"{key}: not changed, because this tool cannot set it"
             for key, value in extra.items()
             # A task not in the list has no value to compare, but these two ask
