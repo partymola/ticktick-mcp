@@ -106,6 +106,7 @@ Every success path is tagged, so a caller branches on `outcome` alone and never 
 - **`all_day` and `allDay` set `isAllDay`, and `repeat` sets `repeatFlag`.** The merged body already carries the stored field, and a second name for it would contradict it.
 - **A null `projectId` is dropped**, since every task is in a project. Kept, it would read as a move and reach TickTick as null (`test_a_null_project_leaves_the_task_where_it_is`).
 - **One field given under two names is refused**, since either value winning would drop the other.
+- **A reminder with no trigger is refused only when the caller sent it.** One already stored is left out of the body, because refusing there would block every update of that task. Pinned by `TestAReminderWithNoTriggerIsRefused`.
 
 **`verify_mutation` checks the merged value of each field it reads, not only what the caller set**, because an update that wipes an untouched field is what it exists to catch (`test_an_untouched_reminder_the_api_drops_is_reported`). A task's own empty values therefore reach it on every update:
 

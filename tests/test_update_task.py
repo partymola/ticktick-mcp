@@ -173,6 +173,39 @@ class TestUpdateTaskReminderNormalization:
         assert sent_to_api["reminders"] == ["TRIGGER:-PT1H", "TRIGGER:PT0S"]
 
 
+class TestAReminderWithNoTriggerIsRefused:
+    """Dropped, it would leave the task without the reminder that was asked
+    for, and the reply would read as a success."""
+
+    @pytest.mark.parametrize(
+        "reminder", [{"minutes": 30}, {"id": "r1", "trigger": None}, {"trigger": 30}, {}, 30, " "]
+    )
+    def test_it_is_named_and_nothing_is_sent(self, mock_client, reminder):
+        with patch(
+            "ticktick_mcp.tools.task_tools.TickTickClientSingleton.get_client",
+            return_value=mock_client,
+        ):
+            result = json.loads(
+                run(update_task({"id": "task123", "reminders": ["TRIGGER:PT0S", reminder]}))
+            )
+
+        assert result["status"] == "error"
+        assert repr(reminder) in result["error"]
+        assert "TRIGGER:-PT30M" in result["error"]
+        assert mock_client.mock_calls == []
+
+    def test_a_stored_one_does_not_block_an_unrelated_update(self, mock_client):
+        """The caller did not send it and cannot fix it from here."""
+        stored = {"id": "task123", "projectId": "proj456", "title": "T", "reminders": [{"id": "r"}]}
+        mock_client.get_by_id = MagicMock(return_value=stored)
+        with patch(
+            "ticktick_mcp.tools.task_tools.TickTickClientSingleton.get_client",
+            return_value=mock_client,
+        ):
+            result = json.loads(run(update_task({"id": "task123", "title": "New"})))
+        assert result["title"] == "New"
+
+
 # --- Tests: Reminder verification against what the API really echoes ---
 
 

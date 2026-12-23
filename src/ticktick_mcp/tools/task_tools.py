@@ -517,6 +517,17 @@ def _normalise_reminder(reminder: Any) -> Optional[str]:
     return None
 
 
+def _check_reminders(reminders: Optional[list]) -> None:
+    """Raise ``ToolLogicError`` for a reminder that says no time to fire."""
+    for reminder in reminders or []:
+        trigger = _normalise_reminder(reminder)
+        if not isinstance(trigger, str) or not trigger.strip():
+            raise ToolLogicError(
+                f"Reminder {reminder!r} has no trigger. Pass a trigger string such as "
+                "'TRIGGER:-PT30M', or an object with one under 'trigger'."
+            )
+
+
 def _record_completion(task_id: str, task: dict, completed_time: Optional[str]) -> bool:
     """Record a completion made here, keyed on the task's own ``projectId``."""
     try:
@@ -853,7 +864,9 @@ async def update_task(task_object: TaskObject) -> str:
           moment, so do not send it back from an old copy of the task.
           ``_verification_warnings`` says so if the removal could not be
           confirmed. ``reminders: null`` leaves them alone. A non-empty list
-          replaces them. Sending ``dueDate`` and ``startDate`` as ``null``
+          replaces them; each entry is a trigger string such as
+          ``"TRIGGER:-PT30M"``, or an object with one under ``trigger``. An
+          entry without a trigger is an error. Sending ``dueDate`` and ``startDate`` as ``null``
           removes the date, and its reminders with it.
 
     Agent Usage Guide:
@@ -885,6 +898,8 @@ async def update_task(task_object: TaskObject) -> str:
 
         if not task_object.id:
             return format_response({"error": "task_object.id is required", "status": "error"})
+
+        _check_reminders(task_object.reminders)
 
         client = TickTickClientSingleton.get_client()
 
