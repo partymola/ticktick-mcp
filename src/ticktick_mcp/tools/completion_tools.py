@@ -15,6 +15,7 @@ from tzlocal import get_localzone
 
 from ..client import TickTickClientSingleton
 from ..completion_db import get_processed_ids_for_project, init_db, is_processed, mark_processed
+from ..freshness import when_to_retry
 from ..helpers import ToolLogicError, format_response, require_ticktick_client
 from ..mcp_instance import mcp
 from ..projects import PROJECT_UNVERIFIABLE, confirm_project_id
@@ -47,8 +48,7 @@ def _resolve_completion_project(project_id: str):
                 "error": (
                     "Could not read the project list, so this project reference "
                     "could not be confirmed. It is the completion database's key, "
-                    "so it is not written on a guess. Retry once the connection "
-                    "recovers."
+                    f"so it is not written on a guess. {when_to_retry()}"
                 ),
             }
         )

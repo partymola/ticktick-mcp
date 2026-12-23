@@ -201,6 +201,14 @@ def test_only_an_unknown_answer_asks_for_a_check(name):
     assert "before trying again" not in run(failing(REFUSED), WRITES[name]())["error"]
 
 
+@pytest.mark.parametrize("status, wait", [(429, True), (404, False)])
+def test_a_rate_limit_says_to_wait(status, wait):
+    error = client_module.TickTickHTTPError("Failed", status=status)
+    result = run(failing(error), WRITES["update"]())
+    assert result["outcome"] == "refused"
+    assert ("wait a few minutes before trying again" in result["error"]) is wait
+
+
 def test_an_unknown_create_says_a_second_one_makes_a_second_task():
     error = run(failing(LOST), WRITES["create"]())["error"]
     assert "ticktick_filter_tasks" in error

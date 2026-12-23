@@ -10,6 +10,7 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
+from ticktick_mcp.client import TickTickHTTPError
 from ticktick_mcp.tools import task_tools
 from ticktick_mcp.tools.task_tools import (
     ticktick_complete_task,
@@ -17,6 +18,7 @@ from ticktick_mcp.tools.task_tools import (
     ticktick_delete_tasks,
     ticktick_make_subtask,
     ticktick_move_task,
+    ticktick_sync,
     update_task,
 )
 
@@ -65,6 +67,24 @@ def test_the_refusal_says_why_and_what_to_do(client):
     assert "HTTP 401" in error
     assert "restart the server" in error
     assert "ticktick-mcp auth" in error
+    assert "wait a few minutes" not in error
+
+
+@pytest.mark.parametrize("name", [*sorted(CHANGES), "create"])
+def test_a_refusal_over_a_rate_limit_says_to_wait(client, name):
+    """Judged by the status the error carries, as a message may hold any digits."""
+    calls = {**CHANGES, "create": lambda: ticktick_create_task(title="New", project_id="New")}
+    client.sync.side_effect = TickTickHTTPError("Could Not Complete Request", status=429)
+    error = json.loads(asyncio.run(calls[name]()))["error"]
+    assert "wait a few minutes before trying again" in error
+    assert "Try again in a moment" not in error
+
+
+def test_a_sync_that_failed_says_why(client):
+    detail = json.loads(asyncio.run(ticktick_sync()))["detail"]
+    assert "HTTP 401" in detail
+    client.sync.side_effect = TickTickHTTPError("Could Not Complete Request", status=429)
+    assert "wait a few minutes" in json.loads(asyncio.run(ticktick_sync()))["detail"]
 
 
 def test_a_new_task_needs_no_copy(client):

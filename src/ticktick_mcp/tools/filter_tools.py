@@ -29,7 +29,7 @@ from pydantic import BaseModel, ConfigDict, field_validator
 
 from ..client import TickTickClientSingleton
 from ..compact import DETAIL_COMPACT, normalise_detail, render_task_list
-from ..freshness import ensure_fresh, stale_note
+from ..freshness import RATE_LIMITED, ensure_fresh, stale_note, when_to_retry
 from ..helpers import (
     ToolLogicError,
     _get_all_tasks_from_ticktick,
@@ -357,7 +357,8 @@ class TaskFilterer:
             except ConnectionError:
                 raise
             except Exception as exc:
-                raise ConnectionError(f"Failed to fetch completed tasks: {exc}") from exc
+                wait = f". {RATE_LIMITED}" if getattr(exc, "status", None) == 429 else ""
+                raise ConnectionError(f"Failed to fetch completed tasks: {exc}{wait}") from exc
 
             # Re-apply the window for precision (API filter is by day).
             return [t for t in tasks if completion_date_filter.contains(t.get("completedTime"))]
@@ -634,7 +635,7 @@ def _confirmed_tag(client, value: Optional[str]) -> tuple[Optional[str], Optiona
                 "status": "error",
                 "error": (
                     "Could not read the tag list, so this tag could not be confirmed. "
-                    "Retry once the connection recovers."
+                    + when_to_retry()
                 ),
             }
         )

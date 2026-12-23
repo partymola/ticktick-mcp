@@ -37,6 +37,9 @@ _FAIL_BACKOFF_SECONDS = 5.0
 _last_sync_monotonic: Optional[float] = None
 _last_fail_monotonic: Optional[float] = None
 _last_error: Optional[str] = None
+_last_status: Optional[int] = None
+
+RATE_LIMITED = "TickTick is limiting requests, so wait a few minutes before trying again."
 
 
 def _ttl_seconds() -> float:
@@ -79,7 +82,7 @@ def ensure_fresh(client, force: bool = False) -> bool:
     so a transient API problem degrades reads to stale data rather than
     erroring the tool call.
     """
-    global _last_sync_monotonic, _last_fail_monotonic, _last_error
+    global _last_sync_monotonic, _last_fail_monotonic, _last_error, _last_status
 
     if client is None:
         return False
@@ -103,12 +106,14 @@ def ensure_fresh(client, force: bool = False) -> bool:
         # says nothing about what a sync that died leaves behind.
         _last_sync_monotonic = None
         _last_error = f"{type(exc).__name__}: {exc}"
+        _last_status = getattr(exc, "status", None)
         logger.warning("ensure_fresh: sync failed, serving stale state: %s", exc)
         return False
 
     _last_sync_monotonic = time.monotonic()
     _last_fail_monotonic = None
     _last_error = None
+    _last_status = None
     return True
 
 
@@ -116,10 +121,15 @@ def stale_note() -> str:
     """What a reply read from local state says after ``ensure_fresh`` failed."""
     return (
         f"Your tasks could not be refreshed from TickTick ({_last_error}), so this comes from "
-        "an earlier copy. A change made since does not show."
+        f"an earlier copy. A change made since does not show. {when_to_retry()}"
     )
 
 
 def last_error() -> Optional[str]:
     """Why the most recent sync failed, or ``None`` if it did not."""
     return _last_error
+
+
+def when_to_retry() -> str:
+    """When to try again after the sync that failed last."""
+    return RATE_LIMITED if _last_status == 429 else "Try again in a moment."

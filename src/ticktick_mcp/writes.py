@@ -12,7 +12,7 @@ from requests import RequestException
 from ticktick.exceptions import WriteItemsFailed, WriteLanded
 from urllib3.exceptions import ConnectTimeoutError, NewConnectionError
 
-from .freshness import reset_freshness_state
+from .freshness import RATE_LIMITED, reset_freshness_state
 
 logger = logging.getLogger(__name__)
 
@@ -80,7 +80,8 @@ def refused_item(failure: WriteItemsFailed, task_id: str) -> dict:
 def _failure(exc: Exception, check: str) -> WriteFailed:
     status = getattr(exc, "status", None)
     if status is not None and 400 <= status < 500:
-        return WriteFailed("refused", f"TickTick refused this. Nothing was changed. ({exc})")
+        wait = f"{RATE_LIMITED} " if status == 429 else ""
+        return WriteFailed("refused", f"TickTick refused this. Nothing was changed. {wait}({exc})")
     if _never_connected(exc):
         return WriteFailed(
             "not_sent",

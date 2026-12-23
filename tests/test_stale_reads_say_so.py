@@ -6,11 +6,14 @@ list" is taken for "does not exist".
 
 import asyncio
 import json
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 
 import pytest
 
+from ticktick_mcp.client import TickTickHTTPError
 from ticktick_mcp.compact import DEFAULT_CHAR_BUDGET, render_task_list
+from ticktick_mcp.freshness import reset_freshness_state
+from ticktick_mcp.tools.completion_tools import ticktick_get_unprocessed_completions
 from ticktick_mcp.tools.filter_tools import ticktick_filter_tasks
 from ticktick_mcp.tools.task_tools import (
     ticktick_create_task,
@@ -35,6 +38,10 @@ def run(fake, call):
         ),
         patch(
             "ticktick_mcp.tools.filter_tools.TickTickClientSingleton.get_client", return_value=fake
+        ),
+        patch(
+            "ticktick_mcp.tools.completion_tools.TickTickClientSingleton.get_client",
+            return_value=fake,
         ),
         patch("ticktick_mcp.helpers.TickTickClientSingleton.get_client", return_value=fake),
     ):
@@ -158,6 +165,51 @@ def test_a_write_that_was_read_back_ends_the_staleness():
     fake.down = False
     run(fake, ticktick_create_task(title="New", project_id="p1"))
     assert "_stale_note" not in run(fake, ticktick_get_by_id("new1"))
+
+
+READS = {
+    "project": lambda: ticktick_get_tasks_from_project("p1"),
+    "missing project": lambda: ticktick_get_tasks_from_project("p9"),
+    "filter": lambda: ticktick_filter_tasks({"status": "uncompleted"}),
+    "task": lambda: ticktick_get_by_id("t1"),
+    "missing task": lambda: ticktick_get_by_id("t9"),
+    "get_all": lambda: ticktick_get_all("projects"),
+    "unknown project": lambda: ticktick_filter_tasks({"project_id": "Nope"}),
+    "unknown tag": lambda: ticktick_filter_tasks({"tag_label": "Nope"}),
+    "unknown project's queue": lambda: ticktick_get_unprocessed_completions("Nope"),
+}
+
+
+@pytest.mark.parametrize("name", sorted(READS))
+def test_a_read_that_could_not_refresh_says_when_to_try_again(name):
+    def said(status):
+        reset_freshness_state()
+        fake = FakeAccount(task())
+        fake.sync = MagicMock(side_effect=TickTickHTTPError("Failed", status=status))
+        return json.dumps(run(fake, READS[name]()))
+
+    assert "wait a few minutes before trying again" in said(429)
+    assert "Try again in a moment" in said(500)
+    assert "wait a few minutes" not in said(500)
+
+
+@pytest.mark.parametrize("status, wait", [(429, True), (500, False)])
+def test_a_live_search_that_was_rate_limited_says_to_wait(status, wait):
+    fake = FakeAccount()
+    fake.http_get = MagicMock(side_effect=TickTickHTTPError("Failed", status=status))
+    criteria = {"status": "completed", "completion_start_date": "2026-06-01"}
+    error = run(fake, ticktick_filter_tasks(criteria))["error"]
+    assert ("wait a few minutes before trying again" in error) is wait
+
+
+def test_an_old_rate_limit_is_not_brought_up_after_a_good_sync():
+    fake = Flaky(task())
+    fake.sync = MagicMock(side_effect=TickTickHTTPError("Failed", status=429))
+    run(fake, ticktick_get_by_id("t1"))
+    fake.sync = MagicMock(side_effect=lambda: setattr(fake, "state", None))
+    result = run(fake, ticktick_filter_tasks({"tag_label": "Nope"}))
+    assert result["outcome"] == "tag_list_unverifiable"
+    assert "Try again in a moment" in result["error"]
 
 
 def test_a_get_all_serves_the_read_after_it():

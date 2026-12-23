@@ -40,7 +40,7 @@ from ..completion_db import (
     is_processed,
     mark_processed,
 )
-from ..freshness import ensure_fresh, last_error, stale_note
+from ..freshness import ensure_fresh, last_error, stale_note, when_to_retry
 from ..helpers import (
     ToolLogicError,
     format_response,
@@ -319,7 +319,7 @@ def _not_sent(needed: str) -> str:
             "status": "error",
             "error": (
                 f"Nothing was sent to TickTick. {needed} could not be read ({last_error()}). "
-                "Try again in a moment. If it keeps failing, restart the server, or run "
+                f"{when_to_retry()} If it keeps failing, restart the server, or run "
                 "`ticktick-mcp auth` in a terminal to see what is wrong."
             ),
         }
@@ -1969,7 +1969,8 @@ async def ticktick_get_all(search: str, detail: str = DETAIL_COMPACT) -> str:
 
         client = TickTickClientSingleton.get_client()
         if not ensure_fresh(client, force=True):
-            return format_response({"error": last_error(), "status": "error"})
+            error = f"{last_error()}. {when_to_retry()}"
+            return format_response({"error": error, "status": "error"})
 
         if key == "projects":
             projects = list(client.state.get("projects", []) or [])
@@ -2024,7 +2025,10 @@ async def ticktick_sync() -> str:
             return format_response(
                 {
                     "status": "error",
-                    "detail": "sync failed; previous state is still being served",
+                    "detail": (
+                        f"sync failed ({last_error()}); previous state is still being served. "
+                        f"{when_to_retry()}"
+                    ),
                 }
             )
         tasks = client.state.get("tasks", []) or []

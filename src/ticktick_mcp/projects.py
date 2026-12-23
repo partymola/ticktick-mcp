@@ -11,7 +11,7 @@ from __future__ import annotations
 import unicodedata
 from typing import Literal, Optional
 
-from .freshness import ensure_fresh
+from .freshness import ensure_fresh, when_to_retry
 from .helpers import ToolLogicError, format_response
 
 # Verdicts rather than messages: the confirming tools give different reasons.
@@ -175,7 +175,7 @@ def confirmed_project(client, value: Optional[str]) -> tuple[Optional[str], Opti
                 "status": "error",
                 "error": (
                     "Could not read the project list, so this project reference "
-                    "could not be confirmed. Retry once the connection recovers."
+                    f"could not be confirmed. {when_to_retry()}"
                 ),
             }
         )
