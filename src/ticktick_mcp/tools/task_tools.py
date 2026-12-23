@@ -777,6 +777,7 @@ async def ticktick_create_task(
             return _not_sent(f"The project list, needed to find {project_id!r},")
 
         # --- Date parsing first, so bad input surfaces with a clear error. ---
+        time_zone = time_zone or None
         zone = _date_zone(client, time_zone)
         start_dt: Optional[datetime.datetime] = None
         due_dt: Optional[datetime.datetime] = None
@@ -837,10 +838,10 @@ async def ticktick_create_task(
             if name in task_dict:
                 task_dict[field] = task_dict.pop(name)
 
+        # The builder moves a due date to the next day when both are midnight.
+        task_dict.update(dates)
+
         # --- Re-populate fields the builder may have dropped ---
-        for field, value in dates.items():
-            if not task_dict.get(field):
-                task_dict[field] = value
         if reminders is not None and "reminders" not in task_dict:
             task_dict["reminders"] = reminders
         if priority is not None and "priority" not in task_dict:

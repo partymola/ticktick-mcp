@@ -1,4 +1,4 @@
-"""create_task re-adds fields the builder drops, without overwriting ones it kept."""
+"""create_task sends every field it was given, whatever the builder made of it."""
 
 import asyncio
 import json
@@ -168,27 +168,19 @@ class TestCreateTaskBuilderMissingFields:
 
 
 class TestCreateTaskBuilderFieldsPreserved:
-    def test_builder_dates_not_overwritten(self, mock_client):
-        """If builder already includes dates, create_task does not overwrite them."""
-        builder_start = "2024-08-01T09:00:00+0000"
-        builder_due = "2024-08-01T17:00:00+0000"
+    def test_the_dates_asked_for_win_over_the_builders(self, mock_client):
+        """The builder moves a due date by a day in a case this tool must not."""
         mock_client.task.builder = MagicMock(
             return_value={
                 "title": "Test task",
-                "startDate": builder_start,
-                "dueDate": builder_due,
+                "startDate": "2024-08-02T09:00:00+0000",
+                "dueDate": "2024-08-02T17:00:00+0000",
             }
         )
 
-        with (
-            patch(
-                "ticktick_mcp.tools.task_tools.TickTickClientSingleton.get_client",
-                return_value=mock_client,
-            ),
-            patch(
-                "ticktick_mcp.tools.task_tools.convert_date_to_tick_tick_format",
-                return_value="SHOULD_NOT_APPEAR",
-            ),
+        with patch(
+            "ticktick_mcp.tools.task_tools.TickTickClientSingleton.get_client",
+            return_value=mock_client,
         ):
             run(
                 ticktick_create_task(
@@ -200,8 +192,8 @@ class TestCreateTaskBuilderFieldsPreserved:
             )
 
         created_dict = mock_client.task.create.call_args[0][0]
-        assert created_dict["startDate"] == builder_start
-        assert created_dict["dueDate"] == builder_due
+        assert created_dict["startDate"] == "2024-08-01T09:00:00+0000"
+        assert created_dict["dueDate"] == "2024-08-01T17:00:00+0000"
 
     def test_builder_reminders_not_overwritten(self, mock_client):
         """If builder already includes reminders, create_task does not overwrite them."""
@@ -360,6 +352,31 @@ class TestTheBodySent:
         body, warnings = _sent(start_date=start, **due)
         assert body["isAllDay"] is all_day
         assert ("Task is all-day" in warnings) is all_day
+
+    @pytest.mark.parametrize("all_day", [True, False, None])
+    @pytest.mark.parametrize("written", ["2026-06-15", "2026-06-15T00:00:00"])
+    def test_a_single_day_is_due_on_that_day(self, all_day, written):
+        """The builder would send the 16th."""
+        body, _ = _sent(
+            start_date=written, due_date=written, expected_day_of_week="Monday", all_day=all_day
+        )
+        assert body["startDate"] == body["dueDate"] == "2026-06-14T23:00:00+0000"
+        assert body["isAllDay"] is (all_day is not False)
+
+    @pytest.mark.parametrize("all_day", [True, False, None])
+    @pytest.mark.parametrize("due", ["2026-06-15T00:00:00Z", "2026-06-15T09:00:00Z"])
+    @pytest.mark.parametrize("start", ["2026-06-10T00:00:00Z", "2026-06-10T09:00:00Z"])
+    def test_two_dates_are_sent_as_written(self, start, due, all_day):
+        body, _ = _sent(
+            start_date=start, due_date=due, expected_day_of_week="Monday", all_day=all_day
+        )
+        assert body["startDate"] == start.replace("Z", "+0000")
+        assert body["dueDate"] == due.replace("Z", "+0000")
+
+    def test_a_blank_time_zone_is_read_as_none_given(self):
+        body, _ = _sent(start_date="2026-06-15", time_zone="", **MONDAY)
+        assert body["startDate"] == "2026-06-14T23:00:00+0000"
+        assert "timeZone" not in body
 
     def test_neither_is_sent_unasked(self):
         body, _ = _sent()
