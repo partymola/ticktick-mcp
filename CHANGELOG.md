@@ -7,33 +7,96 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-### Added
+A new task now keeps the repeat rule and all-day setting you ask for, and the times, dates and tags you give are read more the way you meant them. The answers are easier to rely on too: what was changed, what was not, and whether it is safe to try again. Most of the rest smooths out cases you are unlikely to have met.
 
-- `ticktick_delete_tasks` lists the subtasks that were deleted with a task, in `subtasks_deleted`. TickTick deletes them with their parent, and nothing in the reply said so. The tool's description now says it too.
+**Three things to check after upgrading:**
 
-### Fixed
+- **Repeating tasks you added through an earlier release.** The rule was lost when the task was created, so it repeats only if the rule was added afterwards. Look at the ones that matter.
+- **Dates and times you set through an earlier release.** A task whose time you changed without saying which zone may still be at the wrong hour. One you added with a start and a due date, and no times, may still be due a day late. One that ran over several days or hours has lost its start if you changed anything about it.
+- **Your client secret,** if you have ever shared a sign-in error from this server, or a log holding one. See "If signing in fails" below.
 
-- A change is sent to TickTick once. When TickTick took a request but its reply was an error or got lost, the request was sent again, up to three times. That could create a task twice or complete a recurring task twice. A request is now repeated only when no connection was made.
-- A call no longer hangs when TickTick does not answer. The server waits 5 seconds for a connection and 30 seconds for a reply. It had no limit before, and every other call waited behind the stuck one.
-- Updating, completing, deleting, moving or nesting a task is refused with `outcome: "not_sent"` when your tasks cannot be read first. The change went ahead on an old copy, which could undo an edit made in the app. If the refusal keeps coming back, restart the server.
-- A change that TickTick accepted is no longer reported as an error when reading your tasks back afterwards fails. The reply now shows the change, with a warning not to send it again. If the update asked to remove reminders and they are still there, the reply says so.
-- A change that fails says whether you can send it again, in `outcome`. `not_sent` means nothing reached TickTick, so it is safe. `refused` means TickTick turned it down. `unknown` means it may have been made, and the error says how to check. Creating a task or completing a recurring one twice is what this is for.
-- Deleting, moving and nesting tasks report the ones TickTick refused, in `failed_ids`, with its reasons in `errors`. They were reported as done. A delete that did only part of the work answers `status: "partial"`.
-- A read says when it comes from an older copy because TickTick could not be reached. Lists end with a `_stale_note` element, and `ticktick_get_by_id` adds that key. An ID it cannot find in an older copy is an error, not `{}`.
-- `ticktick_complete_task` checks that a recurring task moved to its next date before it answers `outcome: "completed_recurring"`. If the dates did not move, the answer is `uncertain`.
-- `ticktick_update_task` refuses a field name it does not know, and says which. It ignored the name and answered as if the update had worked. It now also accepts the names `ticktick_create_task` uses, such as `due_date` and `expected_day_of_week`. You can still send a whole fetched task back. If it holds a new value for a field the tool cannot set, such as `parentId`, the reply says that field was not changed.
-- `ticktick_update_task` checks every field you set when TickTick answers with an empty reply. It checked only the title, priority and status, so a new due date that never landed was answered with `outcome: "updated"`. That answer now means the task holds every value you sent. A new outcome, `unconfirmed`, names the fields it could not see.
-- `ticktick_update_task` refuses a `projectId` your account does not have. A mistyped project name changed nothing and could still be answered with `outcome: "updated"`. If the project list could not be read to check, the error carries `outcome: "project_list_unverifiable"`, which means retry.
-- `ticktick_update_task` refuses a reminder that has no trigger, such as `{"minutes": 30}`. It dropped the reminder and said nothing.
-- `ticktick_filter_tasks` reads date windows in your TickTick account's time zone when you give no `tz`. It used the zone of the machine running the server. In a container set to UTC, an all-day task could match the day before. A bound written with an offset, such as `2026-06-15T00:00:00+01:00`, now also keeps the day you wrote.
-- `ticktick_filter_tasks` with `completion_start_date` alone returns everything completed from that day to today. It returned that one day only. `completion_end_date` alone is an error that asks for the start.
-- `ticktick_filter_tasks` finds a tag whatever case you write it in. `tag_label: "Work"` matched nothing, because TickTick stores the tag as `work`. A tag your account does not have is now an error rather than an empty list. If the tag list could not be read to check, the error carries `outcome: "tag_list_unverifiable"`, which means retry.
+### When you look for tasks
 
-### Security
+- **Better matches**
+  - A tag is found in whatever case you type it, so `Work` finds the tasks tagged `work`.
+  - A tag your account does not have gets an error, not an empty list.
+  - Asking for tasks completed since a date covers the days up to today, not only that first day.
+- **The days you meant**
+  - Dates follow your TickTick account's time zone, wherever the server runs. An all-day task is found on the day it is due, even in a container set to UTC.
+  - A date written with a time or an offset still means the day you wrote.
 
-- Completing a task is refused when a protected task is anywhere beneath it. So is an update that changes such a task's project or status. Delete, move and make-subtask already checked this. An update that changes neither still goes through.
-- A task ID written as a path, such as `x/../<id>`, is refused. It passed the protected-task check and then reached the protected task. The tools that change tasks now accept only letters and digits in a task ID.
-- A failed TickTick authorisation no longer shows your client secret or the one-time code. Both appeared in the error text, the tool reply and the log. **If you have shared such an error or a log holding one, reset the client secret at developer.ticktick.com.**
+### When you add or change a task
+
+- **New tasks as you asked for them**
+  - A new task keeps its repeat rule and its all-day setting. Earlier releases dropped both.
+  - A task you give a start and a due date, with no times, is due on the day you said. Before, it was due the day after.
+- **Tasks that span several days or hours**
+  - Changing the title, or anything but the dates, no longer loses the start of such a task.
+  - TickTick lets only its own app set a start that differs from the due date. If you ask for one here, or change the dates of a task that has one, only the due date is kept. The reply now says so, and names the start that was lost.
+- **Times on your clock**
+  - A time you give without saying which zone is read as local time. Changing a task uses the zone you send with it, or else the task's own. Adding one uses the zone you send, or else your TickTick account's.
+  - Before, changing a task to 20:45 in a London summer put it at 21:45.
+- **Mistakes get caught when you change a task**
+  - A field name the update tool does not know gets an error that names it, and nothing is changed. The names used for creating a task, such as `due_date`, work for updating one too.
+  - So does a project your account does not have, or a reminder that says no time.
+- **Easier edits**
+  - A whole open task can be sent back with one thing changed, without confirming the weekday of a due date it already had.
+  - If it asks for something an update cannot do, such as moving a subtask to another parent, the reply says that part was not done.
+- **Clearer results**
+  - When TickTick gives an empty answer to an update, the reply compares the task with each field you set and names any it could not confirm.
+
+### When you finish, move or delete tasks
+
+- **Better accounting**
+  - A repeating task is reported as moved on once its dates have been seen to move.
+  - Deleting a task lists the subtasks that went with it.
+  - If TickTick turns down part of a delete, a move or a nesting, the reply says which tasks and why.
+
+### When TickTick is slow or out of reach
+
+- **Fewer doubles**
+  - A change is sent again on its own only if TickTick was never reached.
+  - When a change fails, the reply says whether it is safe to try again, or how to check first.
+  - When TickTick took the change but your tasks could not be read back, the reply says it was made and asks you not to repeat it.
+- **Shorter waits**
+  - Each attempt gives up after 5 seconds without a connection, or 30 seconds with nothing coming back, and a read is tried twice. A stuck request holds up the rest for less time.
+  - If TickTick says there have been too many requests, the reply tells you to wait a few minutes before trying again.
+- **Older information is labelled**
+  - Lists and tasks shown from an earlier copy say so.
+  - Changing a task waits for a fresh copy, so an edit you made in the app is less likely to be overwritten. If changes keep being refused, restart the server. Adding tasks still works meanwhile, except to a project the server has not seen yet.
+
+### If you protect tasks from changes
+
+- **Better cover**
+  - Finishing a task, or moving or finishing it through an update, now checks for protected subtasks beneath it, as deleting and moving already did.
+  - The tools that change tasks accept only letters and digits in a task ID. This closes a way around the protected list.
+
+### If signing in fails
+
+- **Your secrets stay private**
+  - The error and the log no longer show your client secret or the one-time code.
+- **If you have shared an earlier sign-in error, or a log holding one, replace the secret**
+  - At developer.ticktick.com, reset the secret, or register a new app with the same redirect URI and remove the old one, whichever the site offers.
+  - Stop the server, then put the new values in its settings as `TICKTICK_CLIENT_ID` and `TICKTICK_CLIENT_SECRET`.
+  - Delete `.token-oauth` from the server's config folder, where the `.env` usually is. While that file is there, the earlier sign-in is reused.
+  - Run `ticktick-mcp auth` in a terminal, with the same `--dotenv-dir` as the server if it has one. Then start the server.
+
+### If you read the replies in a script
+
+- A change that failed on its way carries `outcome`: `not_sent` is safe to repeat, `refused` changed nothing, `unknown` may have been made.
+- With protected tasks set, a change refused because your tasks could not be read is now `not_sent`, not `protection_unverifiable`.
+- `ticktick_update_task` can answer `unconfirmed`, with the fields named in `_verification_warnings`. `updated` now covers the fields you set, not only title, priority and status.
+- `ticktick_update_task` can answer `project_list_unverifiable`, and `ticktick_filter_tasks` can answer `tag_list_unverifiable`, when the list could not be read to check. Both mean retry.
+- `ticktick_complete_task` answers `uncertain` for a repeating task whose dates did not move. A completion that could not be read back has no `completion_recorded`, and may still appear in `ticktick_get_unprocessed_completions`.
+- A failed `ticktick_sync` gives the reason in `detail`.
+- `ticktick_delete_tasks` adds `subtasks_deleted`, and after a partial refusal `status: "partial"`, `failed_ids`, `errors` and `unknown_ids`. Moving and nesting add `failed_ids` and `errors`.
+- A list from an earlier copy ends with a `_stale_note` element, and `ticktick_get_by_id` adds that key. An ID missing from an earlier copy is an error, not `{}`.
+- `completion_end_date` without `completion_start_date` is an error.
+- `ticktick_update_task` gives an error for a `startDate` or `dueDate` it cannot read, and for one without an offset when the time zone's name is not a known one.
+
+### For developers
+
+- `ticktick-py` is pinned to a newer commit of the fork, which repeats a write only when no connection was made and tells a write that landed from a refresh that failed.
 
 ## [0.7.2] - 2026-12-07
 
