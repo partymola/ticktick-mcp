@@ -769,7 +769,7 @@ requires-dist = [
     { name = "pytest-asyncio", marker = "extra == 'dev'", specifier = "==1.5.0" },
     { name = "python-dotenv", specifier = "==1.2.4" },
     { name = "ruff", marker = "extra == 'dev'", specifier = "==0.17.8" },
-    { name = "ticktick-py", git = "https://github.com/partymola/ticktick-py.git?rev=95bac06da06cd88be885078bfb8ab5d3f0610374" },
+    { name = "ticktick-py", git = "https://github.com/partymola/ticktick-py.git?rev=3cbc9be9e298ff4b58f4038718aef9630450779f" },
     { name = "tzlocal", specifier = "==5.4.5" },
 ]
 provides-extras = ["dev"]
@@ -777,7 +777,7 @@ provides-extras = ["dev"]
 [[package]]
 name = "ticktick-py"
 version = "2.0.4"
-source = { git = "https://github.com/partymola/ticktick-py.git?rev=95bac06da06cd88be885078bfb8ab5d3f0610374#95bac06da06cd88be885078bfb8ab5d3f0610374" }
+source = { git = "https://github.com/partymola/ticktick-py.git?rev=3cbc9be9e298ff4b58f4038718aef9630450779f#3cbc9be9e298ff4b58f4038718aef9630450779f" }
 dependencies = [
     { name = "pytz" },
     { name = "requests" },

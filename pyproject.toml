@@ -37,7 +37,7 @@ dependencies = [
     # `ticktick-py` on PyPI for anyone installing with pip - silently, and
     # without the fixes this server depends on. Pinned to a commit for the same
     # reason every other dependency is pinned to a version.
-    "ticktick-py @ git+https://github.com/partymola/ticktick-py.git@95bac06da06cd88be885078bfb8ab5d3f0610374",
+    "ticktick-py @ git+https://github.com/partymola/ticktick-py.git@3cbc9be9e298ff4b58f4038718aef9630450779f",
     "tzlocal==5.4.5",
 ]
 
