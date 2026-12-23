@@ -76,8 +76,8 @@ class TestUpdateTaskPartialUpdate:
         sent_to_api = mock_client.task.update.call_args[0][0]
 
         assert sent_to_api["priority"] == 5
-        assert sent_to_api["startDate"] == "2024-08-01T09:00:00+0000"
-        assert sent_to_api["dueDate"] == "2024-08-01T17:00:00+0000"
+        # Sending two different dates is what loses one: see test_date_ranges.py.
+        assert not {"startDate", "dueDate"} & sent_to_api.keys()
         assert sent_to_api["title"] == "Buy groceries"
         assert sent_to_api["tags"] == ["shopping"]
 
@@ -591,7 +591,8 @@ class TestUpdateTaskFieldFiltering:
 
     def test_updatable_fields_preserved(self, mock_client, existing_task_with_dates):
         """All updatable fields from the existing task should be included."""
-        mock_client.get_by_id = MagicMock(return_value=existing_task_with_dates.copy())
+        one_date = {"startDate": existing_task_with_dates["dueDate"]}
+        mock_client.get_by_id = MagicMock(return_value=existing_task_with_dates | one_date)
 
         task_obj = TaskObject(id="task123", projectId="proj456", title="Updated")
 

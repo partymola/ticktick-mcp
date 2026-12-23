@@ -49,7 +49,7 @@ from ..helpers import (
 from ..mcp_instance import mcp
 from ..projects import confirmed_project, is_known_project_id
 from ..projects import resolve_project_id as _resolve_project_id
-from ..verification import verify_mutation
+from ..verification import instant, verify_dates, verify_mutation
 from ..writes import NOT_READ_BACK, WriteFailed, refused_item, send
 
 logger = logging.getLogger(__name__)
@@ -594,14 +594,6 @@ def _forget_completion(task_id: str) -> bool:
         return False
 
 
-def _instant(value: Any) -> Optional[datetime.datetime]:
-    """A date string as a moment to compare, or ``None`` if it is not one."""
-    try:
-        return datetime.datetime.fromisoformat(value)
-    except (TypeError, ValueError):
-        return None
-
-
 def _shows(task: dict, field: str, asked: Any) -> bool:
     """True if ``task``, as read back, holds what the caller asked for."""
     held = task.get(field)
@@ -610,7 +602,7 @@ def _shows(task: dict, field: str, asked: Any) -> bool:
     if not asked or not held:
         return not asked and not held
     if field in ("startDate", "dueDate"):
-        return _instant(asked) == _instant(held)
+        return instant(asked) == instant(held)
     if field == "reminders":
         return {_normalise_reminder(r) for r in asked} == {_normalise_reminder(r) for r in held}
     if field == "tags":  # stored in lowercase
@@ -717,7 +709,11 @@ async def ticktick_create_task(
         desc (str, optional): Short description / checklist subtitle.
         all_day (bool, optional): True for all-day tasks.
         start_date (str, optional): ISO 8601 start datetime, e.g.
-            ``"2026-04-13T09:00:00+01:00"``.
+            ``"2026-04-13T09:00:00+01:00"``. TickTick keeps only one date for
+            a task made here, so a start that differs from ``due_date`` is
+            lost, and ``_verification_warnings`` says so. A task that runs
+            from one day or time to another has to be set in the TickTick
+            app.
         due_date (str, optional): ISO 8601 due datetime.
         expected_day_of_week (str, optional): English weekday name. Required
             when ``due_date`` is set; mismatch returns an error.
@@ -858,6 +854,7 @@ async def ticktick_create_task(
 
         warnings = [] if synced else [NOT_READ_BACK]
         warnings += verify_mutation("create", task_dict, created or {})
+        warnings += verify_dates(task_dict, created or {})
         # Read all-day off what was built and created, not off the request:
         # ticktick-py infers it when start and due are both exact midnight, so
         # a caller who never passed all_day can still get an all-day task, and
@@ -951,6 +948,12 @@ async def update_task(task_object: TaskObject) -> str:
         ``unknown``: the update may have been made, so check first.
 
     Limitations:
+        - TickTick keeps only one date for a task whose dates are changed
+          here. A task that runs from one day or time to another, set in the
+          TickTick app, keeps both while you leave its dates alone. Changing
+          either one leaves it with the due date only, and
+          ``_verification_warnings`` names the start that was lost. Removing
+          the due date (``null``) removes the start as well.
         - A fetched task may be sent back whole. A completed one with a due
           date still needs ``expectedDayOfWeek``. The fields this tool cannot
           set (``etag``, ``kind``, ``parentId``, ``columnId`` and the like)
@@ -1042,8 +1045,8 @@ async def update_task(task_object: TaskObject) -> str:
 
         # The date the task already has is not one the caller worked out.
         if task_object.dueDate is not None and not task_object.expectedDayOfWeek:
-            due = _instant(task_object.dueDate)
-            if due is None or due != _instant(existing.get("dueDate")):
+            due = instant(task_object.dueDate)
+            if due is None or due != instant(existing.get("dueDate")):
                 return format_response(
                     {
                         "error": (
@@ -1185,14 +1188,42 @@ async def update_task(task_object: TaskObject) -> str:
             if existing
             else "It was not among your open tasks, so look for it in the TickTick app"
         )
-        updated, synced = send(client.task.update, merged, check=look)
+        own_start = existing.get("startDate") and (
+            instant(existing["startDate"]) != instant(existing.get("dueDate"))
+        )
+        kept_start = instant(merged.get("startDate")) == instant(existing.get("startDate"))
+        # TickTick removes the start with the due date, so ask for what will happen.
+        if kept_start and existing.get("dueDate") and merged["dueDate"] is None:
+            if own_start:
+                warnings.append(
+                    f"startDate: {existing['startDate']} goes too, because TickTick removes the "
+                    "start of a task along with its due date"
+                )
+            merged["startDate"] = explicit["startDate"] = None
+
+        # The open API keeps one date for both, but leaves a start of its own
+        # alone when the body names neither.
+        body, wanted = merged, {field: merged.get(field) for field in ("startDate", "dueDate")}
+        if own_start and all(instant(v) == instant(existing.get(k)) for k, v in wanted.items()):
+            body = {k: v for k, v in merged.items() if k not in wanted}
+        elif not own_start and kept_start:
+            # It goes wherever the due date goes, so do not look for it after.
+            del wanted["startDate"]
+            explicit.pop("startDate", None)
+
+        updated, synced = send(client.task.update, body, check=look)
 
         if not synced:
             # No re-read and no reminder clear: both work from local state,
             # and the clear would send the old task back over this update.
             if isinstance(updated, dict) and updated:
                 result = dict(updated)
-                warnings = [NOT_READ_BACK] + verify_mutation("update", merged, updated) + warnings
+                warnings = [
+                    NOT_READ_BACK,
+                    *verify_mutation("update", body, updated),
+                    *verify_dates(wanted, updated),
+                    *warnings,
+                ]
             else:
                 result = {"id": task_object.id, "outcome": "unconfirmed"}
                 warnings.insert(
@@ -1200,6 +1231,9 @@ async def update_task(task_object: TaskObject) -> str:
                     "TickTick answered with nothing and your tasks could not be read back, so "
                     f"this update may not have applied. {look} before sending it again.",
                 )
+                if body is merged:
+                    outcome = dict.fromkeys(wanted, wanted["dueDate"])
+                    warnings += [f"If it applied, {w}" for w in verify_dates(wanted, outcome)]
             if explicit.get("reminders") == [] and (not existing or existing.get("reminders")):
                 warnings.append(
                     "reminders: not removed, because that needs the task read back first. "
@@ -1235,7 +1269,9 @@ async def update_task(task_object: TaskObject) -> str:
                     warnings += clear_warning
                 result = dict(recheck)
                 result["outcome"] = "updated" if recheck and not unseen else "unconfirmed"
-                warnings += [
+                lost = verify_dates(wanted, recheck)
+                unseen = [k for k in unseen if not any(w.startswith(f"{k}:") for w in lost)]
+                warnings += lost + [
                     f"{key}: the update returned an empty response, and "
                     + (
                         "the task read back does not show the value sent"
@@ -1249,7 +1285,12 @@ async def update_task(task_object: TaskObject) -> str:
             return format_response(result)
 
         updated, clear_warning = _clear_reminders(client, explicit, updated)
-        warnings = verify_mutation("update", merged, updated) + warnings + clear_warning
+        warnings = [
+            *verify_mutation("update", body, updated),
+            *verify_dates(wanted, updated),
+            *warnings,
+            *clear_warning,
+        ]
         result = dict(updated)
         if warnings:
             result["_verification_warnings"] = warnings

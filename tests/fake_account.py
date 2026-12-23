@@ -70,19 +70,30 @@ class FakeAccount:
         if self.write_error is not None:
             raise self.write_error
         if path == "/open/v1/task":
-            self.server["new1"] = {"status": 0, "projectId": "inbox1", **json, "id": "new1"}
+            self.server["new1"] = {"status": 0, "projectId": "inbox1", "id": "new1"}
+            self._store(self.server["new1"], json)
             return dict(self.server["new1"])
         if path.endswith("/complete"):
             task = self.server[json["id"]]
             task.update({"dueDate": NEXT_DUE} if task.get("repeatFlag") else {"status": 2})
             return ""
         if path.startswith("/open/v1/task/"):
-            self.server[json["id"]].update(json)
+            self._store(self.server[json["id"]], json)
             return "" if self.empty_reply else {**self.server[json["id"]], **self.echo}
         return self._batch(path, json)
 
+    @staticmethod
+    def _store(task, sent):
+        """The open API keeps one date for both, the due date if the body names
+        one. A null due date clears both, and a body with neither leaves both."""
+        task.update({k: v for k, v in sent.items() if k != "id"})
+        if sent.keys() & {"startDate", "dueDate"}:
+            task["startDate"] = task["dueDate"] = sent.get("dueDate", sent.get("startDate"))
+
     def _batch(self, path, body):
         if path.endswith("batch/task"):
+            for item in body.get("update", []):  # this route keeps both dates
+                self.server[item["id"]] = dict(item)
             for item in body["delete"]:
                 self._delete(item["taskId"])
         else:
