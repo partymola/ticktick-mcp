@@ -449,6 +449,124 @@ def test_state_that_is_not_a_mapping_refuses_rather_than_allowing(protect, state
     client.task.delete.assert_not_called()
 
 
+# --- completing or restructuring a parent through update reaches its subtasks -
+
+
+def _family(**parent_fields):
+    """A parent holding a protected subtask, in a readable state."""
+    parent = {"id": PARENT, "projectId": "p1", "title": "Parent", "status": 0, **parent_fields}
+    child = {"id": PROTECTED, "projectId": "p1", "title": "Child", "parentId": PARENT}
+    client = MagicMock()
+    client.state = {
+        "tasks": [parent, child],
+        "projects": [{"id": "p1", "name": "One"}, {"id": "p2", "name": "Two"}],
+    }
+    client.inbox_id = "inbox1"
+    client.get_by_id.side_effect = lambda i, *a, **k: next(
+        (t for t in client.state["tasks"] if t["id"] == i), {}
+    )
+    client.task.update.side_effect = lambda body: body
+    return client
+
+
+def _run_on(client, call):
+    with patch(
+        "ticktick_mcp.tools.task_tools.TickTickClientSingleton.get_client", return_value=client
+    ):
+        return json.loads(asyncio.run(call))
+
+
+def test_completing_the_parent_of_a_protected_subtask_is_refused(protect):
+    client = _family()
+    result = _run_on(client, ticktick_complete_task(PARENT))
+    assert result["outcome"] == "protected_task"
+    client.task.complete.assert_not_called()
+
+
+@pytest.mark.parametrize("change", [{"status": 2}, {"projectId": "p2"}, {"projectId": "Two"}])
+def test_an_update_that_completes_or_moves_the_parent_is_refused(protect, change):
+    client = _family()
+    result = _run_on(client, update_task({"id": PARENT, **change}))
+    assert result["outcome"] == "protected_task"
+    client.task.update.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    "call, method",
+    [
+        (lambda: ticktick_complete_task(OTHER), "complete"),
+        (lambda: update_task({"id": OTHER, "status": 2}), "update"),
+        (lambda: update_task({"id": OTHER, "projectId": "p2"}), "update"),
+    ],
+    ids=["complete", "update_status", "update_project"],
+)
+def test_a_subtask_of_a_protected_task_can_be_completed_and_moved_by_update(protect, call, method):
+    """Only what hangs beneath the named task goes with it, not its parent."""
+    client = _family()
+    client.state["tasks"][0].update(id=OTHER, parentId=PROTECTED)
+    client.state["tasks"][1].pop("parentId")
+
+    assert _run_on(client, call()).get("outcome") != "protected_task"
+
+    getattr(client.task, method).assert_called_once()
+
+
+def test_deleting_a_subtask_of_a_protected_task_is_still_refused(protect):
+    client = _family()
+    client.state["tasks"][0].update(id=OTHER, parentId=PROTECTED)
+    client.state["tasks"][1].pop("parentId")
+    assert _run_on(client, ticktick_delete_tasks([OTHER]))["outcome"] == "protected_task"
+    client.task.delete.assert_not_called()
+
+
+def test_a_reopen_refused_for_a_protected_subtask_keeps_the_completion_record(protect):
+    client = _family(status=2)
+    with patch.object(task_tools, "_forget_completion") as forget:
+        result = _run_on(client, update_task({"id": PARENT, "status": 0}))
+    assert result["outcome"] == "protected_task"
+    forget.assert_not_called()
+
+
+@pytest.mark.parametrize("status_is_stored", [True, False])
+def test_an_update_that_leaves_project_and_status_alone_is_allowed(protect, status_is_stored):
+    """A caller sending a whole task back names both without changing either.
+    A task stored without a status is open."""
+    client = _family()
+    if not status_is_stored:
+        del client.state["tasks"][0]["status"]
+    result = _run_on(
+        client, update_task({"id": PARENT, "projectId": "p1", "status": 0, "title": "New"})
+    )
+    assert result["title"] == "New"
+    client.task.update.assert_called_once()
+
+
+@pytest.mark.parametrize(
+    "call, method",
+    [
+        (lambda: ticktick_complete_task(PARENT), "complete"),
+        (lambda: update_task({"id": PARENT, "status": 0}), "update"),
+        (lambda: update_task({"id": PARENT, "projectId": "p1"}), "update"),
+    ],
+    ids=["complete", "update_status", "update_project"],
+)
+def test_completing_or_moving_is_refused_when_state_cannot_be_refreshed(protect, call, method):
+    """The value sent matches the snapshot, but a snapshot that could not be
+    refreshed is no evidence that nothing changes."""
+    client = _family()
+    client.sync.side_effect = RuntimeError("network down")
+    result = _run_on(client, call())
+    assert result["outcome"] == "protection_unverifiable"
+    getattr(client.task, method).assert_not_called()
+
+
+def test_an_edit_that_moves_nothing_needs_no_relation_check(protect):
+    client = _family()
+    client.sync.side_effect = RuntimeError("network down")
+    result = _run_on(client, update_task({"id": PARENT, "title": "New"}))
+    assert result["title"] == "New"
+
+
 def test_protected_mode_costs_one_sync_per_structural_call(protect):
     """The guard and the tool each force a refresh, and nothing between them
     touches the server. Dropping the handoff is invisible to every other test -
@@ -457,6 +575,8 @@ def test_protected_mode_costs_one_sync_per_structural_call(protect):
         (lambda: ticktick_delete_tasks(["ffff1111ffff1111ffff1111"], project_id="p1"), "delete"),
         (lambda: ticktick_move_task("ffff1111ffff1111ffff1111", "p1"), "move"),
         (lambda: ticktick_make_subtask(OTHER, "ffff1111ffff1111ffff1111"), "make_subtask"),
+        (lambda: ticktick_complete_task("ffff1111ffff1111ffff1111"), "complete"),
+        (lambda: update_task({"id": "ffff1111ffff1111ffff1111", "status": 2}), "update"),
     ):
         client = MagicMock()
         client.state = {"tasks": [], "projects": [{"id": "p1", "name": "P"}]}

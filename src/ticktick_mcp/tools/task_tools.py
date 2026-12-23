@@ -242,12 +242,15 @@ def _protected_refusal(ids) -> Optional[str]:
     return None
 
 
-def _protected_relation_refusal(client, ids, already_fresh: bool = False) -> Optional[str]:
+def _protected_relation_refusal(
+    client, ids, already_fresh: bool = False, own_parent: bool = True
+) -> Optional[str]:
     """Refuse when ``ids`` are unprotected but a protected task hangs off them.
 
     TickTick propagates delete/move through subtasks and lets a reparent
     restructure a task nobody named, so an id check alone leaves a protected
-    task reachable via its parent.
+    task reachable via its parent. ``own_parent=False`` checks only what is
+    beneath the named task, for a change that leaves its parent as it is.
 
     Forces a refresh itself, and refuses if that fails. The parent/child links
     come out of local state, so on a snapshot it could not update the guard
@@ -312,7 +315,7 @@ def _protected_relation_refusal(client, ids, already_fresh: bool = False) -> Opt
                 descendants |= {c for c in (task.get("childIds") or []) if isinstance(c, str)}
                 # The named task's own parent is restructured by a reparent,
                 # but a descendant's parent is inside the subtree already.
-                if current == task_id and task.get("parentId"):
+                if own_parent and current == task_id and task.get("parentId"):
                     hits |= {_norm_task_id(task["parentId"])} & PROTECTED_TASK_IDS
             hits |= {_norm_task_id(d) for d in descendants} & PROTECTED_TASK_IDS
             frontier.extend(d for d in descendants if _norm_task_id(d) not in seen)
@@ -831,7 +834,7 @@ async def update_task(task_object: TaskObject) -> str:
 
         # Sync before reading the task we are about to overlay-and-POST: an
         # update built on a stale snapshot can re-POST stale fields.
-        ensure_fresh(client, force=True)
+        fresh = ensure_fresh(client, force=True)
 
         if task_object.projectId:
             task_object.projectId = _resolve_project_id(client, task_object.projectId)
@@ -841,6 +844,19 @@ async def update_task(task_object: TaskObject) -> str:
             return format_response(
                 {"error": f"Task not found: {task_object.id}", "status": "error"}
             )
+
+        # Completing, reopening or moving a task can take its subtasks along.
+        # A whole task sent back names both fields and changes neither.
+        if any(
+            field in task_object.model_fields_set
+            and (not fresh or getattr(task_object, field) != existing.get(field, unset))
+            for field, unset in (("projectId", None), ("status", 0))
+        ):
+            relation_refusal = _protected_relation_refusal(
+                client, (task_object.id,), already_fresh=fresh, own_parent=False
+            )
+            if relation_refusal is not None:
+                return relation_refusal
 
         # get_by_id returns {} (an empty dict -- still a dict, so it slips past
         # the guard above) for any id not in local sync state: typically a
@@ -1228,7 +1244,14 @@ async def ticktick_complete_task(task_id: str) -> str:
         client = TickTickClientSingleton.get_client()
 
         # Sync before reading the body we are about to POST to /complete.
-        ensure_fresh(client, force=True)
+        fresh = ensure_fresh(client, force=True)
+
+        relation_refusal = _protected_relation_refusal(
+            client, (task_id,), already_fresh=fresh, own_parent=False
+        )
+        if relation_refusal is not None:
+            return relation_refusal
+
         task_obj = client.get_by_id(task_id)
         if not isinstance(task_obj, dict) or not task_obj or "projectId" not in task_obj:
             return format_response(
