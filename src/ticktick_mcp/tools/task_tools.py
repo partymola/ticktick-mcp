@@ -25,7 +25,8 @@ import re
 from typing import Any, List, Optional, Union
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
-from pydantic import BaseModel, ConfigDict, field_serializer
+from pydantic import BaseModel, ConfigDict, field_serializer, model_validator
+from pydantic.alias_generators import to_snake
 from ticktick.helpers.time_methods import convert_date_to_tick_tick_format
 from tzlocal import get_localzone
 
@@ -63,9 +64,7 @@ UPDATABLE_FIELDS: set[str] = {
     "dueDate",
     "timeZone",
     "isAllDay",
-    "allDay",
     "reminders",
-    "repeat",
     "repeatFlag",
     "priority",
     "sortOrder",
@@ -77,6 +76,42 @@ UPDATABLE_FIELDS: set[str] = {
 _V2_OMITTED_FIELDS: frozenset[str] = frozenset(
     {"etag", "modifiedTime", "createdTime", "creator", "deleted"}
 )
+
+# What a task carries when a caller hands a fetched one back: TickTick's own
+# fields that the main update leaves alone, then the keys these tools add.
+_READ_ONLY_FIELDS: frozenset[str] = frozenset(
+    {
+        "assignee",
+        "attachments",
+        "childIds",
+        "columnId",
+        "commentCount",
+        "completedTime",
+        "completedUserId",
+        "deleted",
+        "exDate",
+        "focusSummaries",
+        "imgMode",
+        "isFloating",
+        "kind",
+        "parentId",
+        "pinnedTime",
+        "pomodoroSummaries",
+        "progress",
+        "reminder",
+        "repeatFirstDate",
+        "repeatFrom",
+        "repeatTaskId",
+    }
+)
+_BOOKKEEPING_FIELDS: frozenset[str] = (_V2_OMITTED_FIELDS - {"deleted"}) | {
+    "etimestamp",
+    "contentPreview",
+    "outcome",
+    "completion_recorded",
+    "next_occurrence_id",
+    "_verification_warnings",
+}
 
 _DAY_NAMES: list[str] = [
     "Monday",
@@ -108,12 +143,13 @@ _EXCLUDE_SENTINEL = object()
 class TaskObject(BaseModel):
     """Pydantic model used for ``ticktick_update_task`` input.
 
-    ``populate_by_name=True`` lets callers supply snake_case or camelCase
-    keys. ``expectedDayOfWeek`` is validation-only -- it never appears in
+    Keys may be camelCase or snake_case, ``ticktick_create_task``'s names
+    included. ``expectedDayOfWeek`` is validation-only -- it never appears in
     the serialised output sent to the API.
     """
 
-    model_config = ConfigDict(populate_by_name=True, extra="allow")
+    # "allow" keeps an unknown key for update_task to refuse by name.
+    model_config = ConfigDict(extra="allow")
 
     id: Optional[str] = None
     # Accepts a project name as well as an id; see AGENTS.md "Project resolution".
@@ -125,9 +161,7 @@ class TaskObject(BaseModel):
     dueDate: Optional[Union[str, datetime.datetime]] = None
     timeZone: Optional[str] = None
     isAllDay: Optional[bool] = None
-    allDay: Optional[bool] = None
     reminders: Optional[List[Any]] = None
-    repeat: Optional[str] = None
     repeatFlag: Optional[str] = None
     priority: Optional[int] = 0
     sortOrder: Optional[int] = None
@@ -137,6 +171,27 @@ class TaskObject(BaseModel):
 
     # Validation-only field, stripped on dump.
     expectedDayOfWeek: Optional[str] = None
+
+    @model_validator(mode="before")
+    @classmethod
+    def _accept_other_names(cls, data: Any) -> Any:
+        """Rename snake_case keys and create_task's names. One whose field is
+        already given keeps its name, so it is refused as unknown rather than
+        either value winning."""
+        if not isinstance(data, dict):
+            return data
+        names = {to_snake(field): field for field in cls.model_fields} | {
+            "all_day": "isAllDay",
+            "allDay": "isAllDay",
+            "repeat": "repeatFlag",
+        }
+        renamed: dict = {}
+        for key, value in data.items():
+            field = names.get(key, key)
+            renamed[key if field in data or field in renamed else field] = value
+        if renamed.get("projectId", "") is None:  # no task is without a project
+            del renamed["projectId"]
+        return renamed
 
     @field_serializer("startDate")
     def _serialize_start_date(self, value, _info):
@@ -766,6 +821,9 @@ async def update_task(task_object: TaskObject) -> str:
         task_object (TaskObject): Must include ``id``. All other fields
             are optional; set only the ones you want to change. When
             ``dueDate`` is set you must also set ``expectedDayOfWeek``.
+            Names may be camelCase or snake_case (``dueDate`` or
+            ``due_date``). A name that is not a task field is an error, and
+            nothing is changed.
 
     Returns:
         JSON object containing the updated task.
@@ -777,9 +835,11 @@ async def update_task(task_object: TaskObject) -> str:
         On failure: ``{"error": "...", "status": "error"}``.
 
     Limitations:
-        - Read-only API fields (``creator``, ``etag``, ``createdTime``,
-          ``modifiedTime``, ``deleted``, ``kind``, ``isFloating``) are
-          stripped from the main update call.
+        - A fetched task may be sent back whole. The fields this tool cannot
+          set (``etag``, ``kind``, ``parentId``, ``columnId`` and the like)
+          are left as they are, and ``_verification_warnings`` names one
+          sent with a different value. Nest a task with
+          ``ticktick_make_subtask``.
         - Setting ``status: 0`` also clears any local record of this task's
           earlier completion, so a later completion is surfaced by
           ``ticktick_get_unprocessed_completions`` again. A clear that fails
@@ -854,6 +914,29 @@ async def update_task(task_object: TaskObject) -> str:
             return format_response(
                 {"error": f"Task not found: {task_object.id}", "status": "error"}
             )
+
+        extra = task_object.model_extra or {}
+        unknown = extra.keys() - _READ_ONLY_FIELDS - _BOOKKEEPING_FIELDS - existing.keys()
+        if unknown:
+            return format_response(
+                {
+                    "error": (
+                        f"Unrecognised or repeated task fields: "
+                        f"{', '.join(repr(k) for k in sorted(unknown))}. Nothing was changed. "
+                        f"Fields that can be set: {', '.join(TaskObject.model_fields)}."
+                    ),
+                    "status": "error",
+                }
+            )
+        warnings = [
+            f"{key}: not changed, because this tool cannot set it"
+            for key, value in extra.items()
+            # A task not in the list has no value to compare, but these two ask
+            # for something that did not happen.
+            if (existing or key in ("deleted", "parentId"))
+            and key not in _BOOKKEEPING_FIELDS
+            and (value or None) != (existing.get(key) or None)
+        ]
 
         # Completing, reopening or moving a task can take its subtasks along.
         # A whole task sent back names both fields and changes neither.
@@ -930,17 +1013,16 @@ async def update_task(task_object: TaskObject) -> str:
                 }
             )
 
-        stale_record_warning: list[str] = []
         if "status" in task_object.model_fields_set and task_object.status == 0:
             # Before the POST: a clear the update then fails to earn costs one
             # completion reappearing in the queue, where the other order loses a
             # note nobody reads.
             if not _forget_completion(task_object.id):
-                stale_record_warning = [
+                warnings.append(
                     "the local record of this task's earlier completion could not be "
                     "cleared, so a later completion may not appear in "
                     "ticktick_get_unprocessed_completions"
-                ]
+                )
 
         merged: dict = {k: v for k, v in existing.items() if k in UPDATABLE_FIELDS}
 
@@ -975,7 +1057,7 @@ async def update_task(task_object: TaskObject) -> str:
                 recheck, clear_warning = _clear_reminders(client, explicit, recheck)
                 result = dict(recheck)
                 result["outcome"] = "updated"
-                warnings = stale_record_warning + clear_warning
+                warnings += clear_warning
                 if warnings:
                     result["_verification_warnings"] = warnings
                 return format_response(result)
@@ -986,14 +1068,12 @@ async def update_task(task_object: TaskObject) -> str:
                 "did not apply. Re-read with ticktick_get_by_id to confirm the "
                 "current state before retrying."
             )
-            if stale_record_warning:
-                result["_verification_warnings"] = list(stale_record_warning)
+            if warnings:
+                result["_verification_warnings"] = warnings
             return format_response(result)
 
         updated, clear_warning = _clear_reminders(client, explicit, updated)
-        warnings = (
-            list(verify_mutation("update", merged, updated)) + stale_record_warning + clear_warning
-        )
+        warnings = verify_mutation("update", merged, updated) + warnings + clear_warning
         result = dict(updated)
         if warnings:
             result["_verification_warnings"] = warnings

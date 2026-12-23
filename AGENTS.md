@@ -99,6 +99,14 @@ Every success path is tagged, so a caller branches on `outcome` alone and never 
 - `no_op` when the API echoes an empty response and a re-read confirms the change did not apply. Re-read with `ticktick_get_by_id` to confirm the current state before retrying.
 - `reopen_no_effect` (an error) when the caller's only substantive change is `status:0` on a recurring task that has already rolled forward (it is back at status 0). Completing a recurring task advances the same id and files the completed instance as a separate history record, so a `status:0` "reopen" of the series id changes nothing and does **not** undo the completion - rather than let that read as success, the tool refuses and explains. Any update that also changes another field proceeds normally, so reschedules are unaffected.
 
+**A field `ticktick_update_task` was given is set, refused or reported, never dropped.** `TaskObject` keeps unknown keys (`extra="allow"`) so the tool can refuse them by name: `forbid` would answer in pydantic's words, and could not tolerate a whole task handed back. Pinned by `tests/test_update_field_names.py`. What a maintainer could undo:
+
+- **A key the stored task carries is never unknown**, so a field TickTick adds later does not break a caller sending a whole task back. `_READ_ONLY_FIELDS` is for the case with no stored task to compare, a completed one.
+- **A read-only field sent with a new value warns**, because `parentId`, `kind` and `deleted` are things a caller could mean to change. `parentId` and `deleted` warn even for a task that is not in the list, where there is nothing to compare with. `_BOOKKEEPING_FIELDS` differ in any older copy, so they do not warn.
+- **`all_day` and `allDay` set `isAllDay`, and `repeat` sets `repeatFlag`.** The merged body already carries the stored field, and a second name for it would contradict it.
+- **A null `projectId` is dropped**, since every task is in a project. Kept, it would read as a move and reach TickTick as null (`test_a_null_project_leaves_the_task_where_it_is`).
+- **One field given under two names is refused**, since either value winning would drop the other.
+
 **`verify_mutation` checks the merged value of each field it reads, not only what the caller set**, because an update that wipes an untouched field is what it exists to catch (`test_an_untouched_reminder_the_api_drops_is_reported`). A task's own empty values therefore reach it on every update:
 
 - **An empty value sent asserts nothing.** TickTick leaves an empty `reminders` out of its echo, MEASURED over the wire 30 Oct 2026, so reading `[]` as "was set" warns on every update of a task with no reminders. Pinned by `test_a_task_with_no_reminders_updates_without_a_warning`. Do not generalise that to "TickTick drops empty fields": `content: ""` and `repeatFlag: ""` both echo `""`, and a task created with no `timeZone` comes back with one.

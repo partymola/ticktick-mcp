@@ -13,6 +13,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- `ticktick_update_task` refuses a field name it does not know, and says which. It ignored the name and answered as if the update had worked. It now also accepts the names `ticktick_create_task` uses, such as `due_date` and `expected_day_of_week`. You can still send a whole fetched task back. If it holds a new value for a field the tool cannot set, such as `parentId`, the reply says that field was not changed.
 - `ticktick_filter_tasks` reads date windows in your TickTick account's time zone when you give no `tz`. It used the zone of the machine running the server. In a container set to UTC, an all-day task could match the day before. A bound written with an offset, such as `2026-06-15T00:00:00+01:00`, now also keeps the day you wrote.
 - `ticktick_filter_tasks` with `completion_start_date` alone returns everything completed from that day to today. It returned that one day only. `completion_end_date` alone is an error that asks for the start.
 - `ticktick_filter_tasks` finds a tag whatever case you write it in. `tag_label: "Work"` matched nothing, because TickTick stores the tag as `work`. A tag your account does not have is now an error rather than an empty list. If the tag list could not be read to check, the error carries `outcome: "tag_list_unverifiable"`, which means retry.
