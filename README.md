@@ -156,7 +156,7 @@ ticktick-mcp --version             Print the installed package version
 | `ticktick_create_task` | Create a task, preserving date/reminder/priority/timezone fields; attaches `_verification_warnings` for anything worth knowing about what landed |
 | `ticktick_update_task` | Update a task by overlaying only the fields you set onto the current server object |
 | `ticktick_complete_task` | Mark a task complete and re-verify; distinguishes a recurring task rolling forward from a normal completion, and records the completion as processed |
-| `ticktick_delete_tasks` | Delete one or more tasks by ID |
+| `ticktick_delete_tasks` | Delete one or more tasks by ID, with every subtask beneath them; the reply names those subtasks |
 | `ticktick_move_task` | Move a task into a different project |
 | `ticktick_make_subtask` | Nest one task as a subtask of another in the same project |
 | `ticktick_get_tasks_from_project` | List every open task in a project (compact or full) |

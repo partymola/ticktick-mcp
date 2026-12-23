@@ -279,12 +279,38 @@ def _protected_relation_refusal(
             "is not readable",
             "Retrying will not help: the client is not holding usable state.",
         )
-    # TickTick propagates a delete through the whole subtree, so checking only
-    # the named task's own childIds would miss a protected grandchild. Walk the
-    # descendants, using a reverse index over local state as well as childIds:
-    # a task can record its parentId without the parent listing it.
+    related = set()
+    for task_id in ids:
+        if not isinstance(task_id, str):
+            continue
+        related |= {_norm_task_id(d) for d in _descendants(client, task_id)}
+        if own_parent:  # restructured by a delete, a move and a reparent
+            related.add(_norm_task_id(_lookup(client, task_id).get("parentId")))
+    hits = related & PROTECTED_TASK_IDS
+    if not hits:
+        return None
+    return _refusal_payload(sorted(hits), "a parent or descendant of the task you named")
+
+
+def _lookup(client, task_id: str) -> dict:
+    """The task in local state, or ``{}``. A lookup that raises must not end a
+    walk early, which would open the guard to the rest of the batch."""
+    try:
+        task = client.get_by_id(task_id)
+    except Exception:
+        return {}
+    return task if isinstance(task, dict) else {}
+
+
+def _descendants(client, task_id: str) -> list[str]:
+    """Every id beneath ``task_id`` in local state, each once.
+
+    Reads ``parentId`` as well as ``childIds``: a task can record its parent
+    without the parent listing it.
+    """
+    state = getattr(client, "state", None)
     children: dict = {}
-    for task in state.get("tasks") or []:
+    for task in (state.get("tasks") or []) if isinstance(state, dict) else []:
         if not isinstance(task, dict) or not isinstance(task.get("id"), str):
             continue
         # Keyed on the normalised parent id, which is "" for anything that is
@@ -292,36 +318,20 @@ def _protected_relation_refusal(
         # hand the whole bucket to the next id that normalises to "".
         parent = _norm_task_id(task.get("parentId"))
         if parent:
-            children.setdefault(parent, set()).add(task["id"])
+            children.setdefault(parent, []).append(task["id"])
 
-    hits = set()
-    for task_id in ids:
-        if not isinstance(task_id, str):
-            continue
-        seen: set = set()
-        frontier = [task_id]
-        while frontier:
-            current = frontier.pop()
-            key = _norm_task_id(current)
-            if key in seen:
-                continue
-            seen.add(key)
-            try:
-                task = client.get_by_id(current)
-            except Exception:  # a lookup failure must not open the guard
-                task = None
-            descendants = set(children.get(key, ()))
-            if isinstance(task, dict):
-                descendants |= {c for c in (task.get("childIds") or []) if isinstance(c, str)}
-                # The named task's own parent is restructured by a reparent,
-                # but a descendant's parent is inside the subtree already.
-                if own_parent and current == task_id and task.get("parentId"):
-                    hits |= {_norm_task_id(task["parentId"])} & PROTECTED_TASK_IDS
-            hits |= {_norm_task_id(d) for d in descendants} & PROTECTED_TASK_IDS
-            frontier.extend(d for d in descendants if _norm_task_id(d) not in seen)
-    if not hits:
-        return None
-    return _refusal_payload(sorted(hits), "a parent or descendant of the task you named")
+    found: list[str] = []
+    seen = {_norm_task_id(task_id)}
+    frontier = [task_id]
+    while frontier:
+        current = frontier.pop()
+        listed = [c for c in _lookup(client, current).get("childIds") or [] if isinstance(c, str)]
+        for child in children.get(_norm_task_id(current), []) + listed:
+            if _norm_task_id(child) not in seen:
+                seen.add(_norm_task_id(child))
+                found.append(child)
+                frontier.append(child)
+    return found
 
 
 def _unverifiable_payload(cause: str, remedy: str) -> str:
@@ -1011,7 +1021,7 @@ async def ticktick_delete_tasks(
     task_ids: Union[str, List[str]],
     project_id: Optional[str] = None,
 ) -> str:
-    """Delete one or more tasks.
+    """Delete one or more tasks, and with each task every subtask beneath it.
 
     Args:
         task_ids (str | list[str]): A single task ID, or a list of IDs.
@@ -1025,7 +1035,10 @@ async def ticktick_delete_tasks(
 
     Returns:
         ``{"status": "success", "deleted_count": N, "tasks_deleted_ids":
-        [...]}`` on success. Tasks that could not be matched at all are
+        [...]}`` on success, counting only the tasks you named. The
+        subtasks that went with them are in ``subtasks_deleted``, each with
+        its ``id`` and, where known, ``title``; the key is absent when there
+        were none. Tasks that could not be matched at all are
         returned as ``status="not_found"`` with ``missing_ids`` /
         ``invalid_ids`` arrays. Partial success surfaces ``warnings``.
         Empty input: ``{"status": "error", "message": "No task IDs..."}``.
@@ -1097,6 +1110,14 @@ async def ticktick_delete_tasks(
                 response["invalid_ids"] = invalid_ids
             return format_response(response)
 
+        # Read before the delete, whose own sync drops them from local state.
+        subtasks: dict[str, dict] = {}
+        for tid in deleted_ids:
+            for sub in _descendants(client, tid):
+                if sub not in deleted_ids:
+                    title = _lookup(client, sub).get("title")
+                    subtasks[sub] = {"id": sub, "title": title} if title else {"id": sub}
+
         payload = tasks_to_delete[0] if input_was_string else tasks_to_delete
         api_response = client.task.delete(payload)
 
@@ -1106,6 +1127,8 @@ async def ticktick_delete_tasks(
             "tasks_deleted_ids": deleted_ids,
             "api_response": api_response,
         }
+        if subtasks:
+            result["subtasks_deleted"] = list(subtasks.values())
         if missing_ids or invalid_ids:
             warning_parts = []
             if missing_ids:

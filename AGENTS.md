@@ -201,6 +201,8 @@ Invariants, each pinned by a test in `tests/test_protected_tasks.py` or `tests/t
 
 When adding a mutating tool, add both guards and a refusal test with it.
 
+**`ticktick_delete_tasks` names what went with the tasks it was given**, in `subtasks_deleted`, from `_descendants`, the walk the relation stage also uses. It is read before the delete, because the library syncs before returning and the subtree is gone by then. The list has the same limit as the relation stage: what local state shows. `deleted_count` counts only the named tasks. Pinned by `tests/test_delete_names_subtasks.py`.
+
 ## Seams the suite does not cross
 
 A claim sits at a seam when no input to the program can make its test fail. Behavioural tests answer "given this input, what happens"; these are about packaging and deployment. Check them by execution when they change.
