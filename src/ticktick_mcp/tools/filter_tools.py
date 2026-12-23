@@ -271,8 +271,8 @@ _COMPLETED_ANSWER_LIMIT = 100
 
 def _get_completed(
     client,
-    start: Optional[datetime.datetime],
-    end: Optional[datetime.datetime],
+    start: datetime.datetime,
+    end: datetime.datetime,
     tz_name: Optional[str],
 ) -> list[dict]:
     kwargs: dict[str, Any] = {"start": start, "end": end}
@@ -329,8 +329,8 @@ class TaskFilterer:
     ) -> list[dict]:
         """Fetch the candidate task set from TickTick.
 
-        - ``status == "completed"``: requires a ``completion_date_filter``
-          with at least one bound. Reads ``client.task.get_completed`` through
+        - ``status == "completed"``: empty without a ``completion_date_filter``
+          holding both bounds. Reads ``client.task.get_completed`` through
           ``_completed_between`` and re-applies the period filter for precise
           trimming. Any underlying error is wrapped in ``ConnectionError``.
         - Otherwise: walks every project for uncompleted tasks via
@@ -339,10 +339,8 @@ class TaskFilterer:
         if status == "completed":
             if completion_date_filter is None:
                 return []
-            if (
-                completion_date_filter.start_date is None
-                and completion_date_filter.end_date is None
-            ):
+            start, end = completion_date_filter.start_date, completion_date_filter.end_date
+            if start is None or end is None:
                 return []
 
             try:
@@ -355,12 +353,7 @@ class TaskFilterer:
                 if tz_source is not None:
                     tz_name = getattr(tz_source, "key", None) or str(tz_source)
 
-                start = completion_date_filter.start_date
-                end = completion_date_filter.end_date
-                if start is not None and end is not None:
-                    tasks = _completed_between(client, start.date(), end.date(), tz_name)
-                else:
-                    tasks = _get_completed(client, start, end, tz_name)
+                tasks = _completed_between(client, start.date(), end.date(), tz_name)
             except ConnectionError:
                 raise
             except Exception as exc:
@@ -515,6 +508,23 @@ def _reject_unparsed_dates(
             )
 
 
+def _close_completion_window(criteria: dict, window: PeriodFilter) -> None:
+    """End a window with only a start today; refuse one with only an end.
+
+    ``get_completed`` reads a lone start as that one day and needs a start.
+    """
+    if window.start_date is None and window.end_date is not None:
+        raise ValueError(
+            "completion_end_date needs a completion_start_date. Supply the first day to look at."
+        )
+    if window.start_date is not None and window.end_date is None:
+        window.end_date = datetime.datetime.now(window.tz).replace(tzinfo=None)
+        if window.start_date.date() > window.end_date.date():
+            raise ValueError(
+                f"completion_start_date {criteria['completion_start_date']!r} is after today."
+            )
+
+
 # --- _build_property_filter ---
 
 
@@ -570,6 +580,8 @@ def _build_property_filter(
     )
 
     _reject_unparsed_dates(filter_criteria, due_filter, completion_filter)
+    if status == "completed":
+        _close_completion_window(filter_criteria, completion_filter)
 
     property_filter = PropertyFilter(
         tag_label=_checked_text(filter_criteria, "tag_label"),
@@ -649,8 +661,8 @@ async def ticktick_filter_tasks(filter_criteria: Any, detail: str = DETAIL_COMPA
 
             * ``status``: ``"uncompleted"`` (default) or ``"completed"``.
               When ``"completed"`` you should supply
-              ``completion_start_date`` and/or ``completion_end_date``;
-              without dates the result is an empty list.
+              ``completion_start_date``; without dates the result is an
+              empty list.
             * ``project_id`` (str): Limit to tasks in this project.
               Accepts the project's name as well as its ID
               (case-insensitive, trimmed). Two projects sharing a
@@ -670,7 +682,8 @@ async def ticktick_filter_tasks(filter_criteria: Any, detail: str = DETAIL_COMPA
               than validated or converted.
             * ``completion_start_date`` / ``completion_end_date`` (str):
               ISO date or datetime strings; only used when
-              ``status='completed'``. Same date rules as above.
+              ``status='completed'``. Same date rules as above. A start
+              alone runs to today. An end alone is an error.
             * ``tz`` (str): IANA timezone whose days the date filters mean,
               e.g. ``"Europe/London"``. Defaults to the zone set on the
               TickTick account. A name that does not resolve is an

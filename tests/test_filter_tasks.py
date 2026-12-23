@@ -1,6 +1,7 @@
 """Tests for src/ticktick_mcp/tools/filter_tools.py."""
 
 import asyncio
+import datetime
 import json
 from unittest.mock import MagicMock, patch
 from zoneinfo import ZoneInfo
@@ -405,41 +406,21 @@ class TestFetchTasksByStatus:
         result = run(filterer._fetch_tasks_by_status("completed", PeriodFilter(), None))
         assert result == []
 
-    def test_completed_with_start_calls_api_with_datetimes(self):
+    def test_completed_calls_api_with_datetimes(self):
         mock_client = MagicMock()
         mock_client.task.get_completed = MagicMock(return_value=[])
 
         filterer = TaskFilterer()
-        pf = PeriodFilter(start_date="2024-08-01")
+        pf = PeriodFilter(start_date="2024-08-01", end_date="2024-08-31")
         with patch(
             "ticktick_mcp.tools.filter_tools.TickTickClientSingleton.get_client",
             return_value=mock_client,
         ):
             run(filterer._fetch_tasks_by_status("completed", pf, None))
 
-        call_kwargs = mock_client.task.get_completed.call_args.kwargs
-        assert call_kwargs["start"] is not None
-        assert call_kwargs["end"] is None
-        # start passed as a datetime
-        assert call_kwargs["start"].year == 2024
-        assert call_kwargs["start"].month == 8
-
-    def test_completed_with_end_calls_api_with_datetimes(self):
-        mock_client = MagicMock()
-        mock_client.task.get_completed = MagicMock(return_value=[])
-
-        filterer = TaskFilterer()
-        pf = PeriodFilter(end_date="2024-08-31")
-        with patch(
-            "ticktick_mcp.tools.filter_tools.TickTickClientSingleton.get_client",
-            return_value=mock_client,
-        ):
-            run(filterer._fetch_tasks_by_status("completed", pf, None))
-
-        call_kwargs = mock_client.task.get_completed.call_args.kwargs
-        assert call_kwargs["start"] is None
-        assert call_kwargs["end"] is not None
-        assert call_kwargs["end"].day == 31
+        mock_client.task.get_completed.assert_called_once_with(
+            start=datetime.datetime(2024, 8, 1), end=datetime.datetime(2024, 8, 31)
+        )
 
     def test_completed_reapplies_period_filter_precision(self):
         """API may filter only by day; the code re-applies the filter to
@@ -468,7 +449,7 @@ class TestFetchTasksByStatus:
         mock_client.task.get_completed = MagicMock(side_effect=Exception("API kaboom"))
 
         filterer = TaskFilterer()
-        pf = PeriodFilter(start_date="2024-08-01")
+        pf = PeriodFilter(start_date="2024-08-01", end_date="2024-08-31")
         with patch(
             "ticktick_mcp.tools.filter_tools.TickTickClientSingleton.get_client",
             return_value=mock_client,
@@ -481,7 +462,7 @@ class TestFetchTasksByStatus:
         """No client inside the try: raises ConnectionError, which gets
         re-wrapped by the broad except into another ConnectionError."""
         filterer = TaskFilterer()
-        pf = PeriodFilter(start_date="2024-08-01")
+        pf = PeriodFilter(start_date="2024-08-01", end_date="2024-08-31")
         with patch(
             "ticktick_mcp.tools.filter_tools.TickTickClientSingleton.get_client",
             return_value=None,

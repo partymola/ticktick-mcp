@@ -183,14 +183,80 @@ class TestASingleFullDay:
         assert len(fake.requests) == 1
         assert "2026-08-10" in caplog.text
 
-    def test_a_start_with_no_end_is_one_request_even_when_full(self):
-        """``get_completed`` reads a lone start as that one day."""
-        fake = FakeV2(_completions([datetime.date(2026, 8, 10)], 120))
 
-        result = _fetch(fake, "2026-08-10", None)
+def _filter_completed(fake, account_zone="Europe/London", **bounds):
+    client = _client(fake, account_zone)
+    client.time_zone = account_zone
+    client.state = {"projects": [], "tasks": [], "tags": []}
+    with patch(
+        "ticktick_mcp.tools.filter_tools.TickTickClientSingleton.get_client",
+        return_value=client,
+    ):
+        return json.loads(
+            asyncio.run(filter_tools.ticktick_filter_tasks({"status": "completed", **bounds}))
+        )
 
-        assert len(result) == PAGE
-        assert len(fake.requests) == 1
+
+def _today_in(zone):
+    return datetime.datetime.now(ZoneInfo(zone)).date()
+
+
+class TestAWindowMissingOneBound:
+    def test_a_start_alone_runs_to_today(self):
+        days = _days(_today_in("Europe/London") - datetime.timedelta(days=4), 5)
+        fake = FakeV2(_completions(days, 1, hour=0))
+
+        result = _filter_completed(fake, completion_start_date=days[0].isoformat())
+
+        assert {t["id"] for t in result} == {f"c{d.isoformat()}-0" for d in days}
+
+    def test_today_is_the_accounts_today(self):
+        """These two zones are never on the same date, so the host's date
+        cannot stand in for both."""
+        for zone in ("Pacific/Kiritimati", "Pacific/Pago_Pago"):
+            fake = FakeV2([])
+            before = _today_in(zone)
+            _filter_completed(fake, zone, completion_start_date="2026-08-01")
+            after = _today_in(zone)
+
+            last_second = datetime.datetime.strptime(fake.requests[0]["to"], WIRE)
+            local = last_second.replace(tzinfo=datetime.timezone.utc).astimezone(ZoneInfo(zone))
+            assert local.date() in (before, after)
+
+    def test_an_end_alone_is_refused_naming_the_missing_start(self):
+        fake = FakeV2([])
+
+        result = _filter_completed(fake, completion_end_date="2026-08-30")
+
+        assert result["status"] == "error"
+        assert "completion_start_date" in result["error"]
+        assert fake.requests == []
+
+    def test_a_start_after_today_is_refused_quoting_it(self):
+        fake = FakeV2([])
+
+        result = _filter_completed(fake, completion_start_date="2999-01-01")
+
+        assert result["status"] == "error"
+        assert "2999-01-01" in result["error"]
+        assert "today" in result["error"]
+        assert fake.requests == []
+
+    def test_a_start_of_today_is_answered(self):
+        today = _today_in("Europe/London")
+        fake = FakeV2(_completions([today], 1, hour=0))
+
+        result = _filter_completed(fake, completion_start_date=today.isoformat())
+
+        assert [t["id"] for t in result] == [f"c{today.isoformat()}-0"]
+
+    def test_an_open_task_query_ignores_the_missing_start(self):
+        """The completion window is not read for open tasks."""
+        result = _filter_completed(
+            FakeV2([]), status="uncompleted", completion_end_date="2026-08-30"
+        )
+
+        assert result == []
 
 
 class TestTheAnswerShapes:
@@ -198,13 +264,13 @@ class TestTheAnswerShapes:
         client = MagicMock()
         client.task.get_completed.return_value = None
         day = datetime.datetime(2026, 8, 1)
-        assert filter_tools._get_completed(client, day, None, None) == []
+        assert filter_tools._get_completed(client, day, day, None) == []
 
     def test_a_single_object_is_a_list_of_one(self):
         client = MagicMock()
         client.task.get_completed.return_value = {"id": "x"}
         day = datetime.datetime(2026, 8, 1)
-        assert filter_tools._get_completed(client, day, None, None) == [{"id": "x"}]
+        assert filter_tools._get_completed(client, day, day, None) == [{"id": "x"}]
 
 
 class TestTheQueueSeesPastTheFirstAnswer:
