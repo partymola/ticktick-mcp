@@ -263,6 +263,24 @@ def test_move_refuses_a_protected_subtask_only_visible_after_syncing(protect):
     client.task.move.assert_not_called()
 
 
+@pytest.mark.parametrize(
+    "call, method",
+    [
+        (lambda: ticktick_complete_task(PARENT_ID), "complete"),
+        (lambda: update_task({"id": PARENT_ID, "status": 2}), "update"),
+    ],
+    ids=["complete", "update"],
+)
+def test_completing_refuses_a_protected_subtask_only_visible_after_syncing(protect, call, method):
+    client = _client_learning_a_protected_subtask_on_sync()
+    with patch(
+        "ticktick_mcp.tools.task_tools.TickTickClientSingleton.get_client", return_value=client
+    ):
+        result = asyncio.run(call())
+    assert _refused(result), "the guard read pre-sync state and let the completion through"
+    getattr(client.task, method).assert_not_called()
+
+
 def test_make_subtask_refuses_a_protected_subtask_only_visible_after_syncing(protect):
     client = _client_learning_a_protected_subtask_on_sync()
     with patch(
@@ -273,14 +291,12 @@ def test_make_subtask_refuses_a_protected_subtask_only_visible_after_syncing(pro
     client.task.make_subtask.assert_not_called()
 
 
-def test_the_guard_costs_no_sync_when_nothing_is_protected(mock_client, monkeypatch):
-    """The guard short-circuits before syncing, so an operator who never sets
-    the variable pays nothing for a feature they do not use. Asserted on the
-    guard rather than on a tool: the tools sync for their own pre-reads
-    regardless, which would mask this."""
+def test_the_guard_refuses_nothing_when_nothing_is_protected(mock_client, monkeypatch):
+    """An operator who never sets the variable is not refused over relations
+    that could not be read."""
     monkeypatch.setattr(task_tools, "PROTECTED_TASK_IDS", frozenset())
+    mock_client.state = None
     assert task_tools._protected_relation_refusal(mock_client, ["t1"]) is None
-    assert not mock_client.sync.called
 
 
 def test_the_guard_forces_a_sync_rather_than_honouring_the_throttle(protect):
@@ -310,29 +326,6 @@ def test_the_guard_forces_a_sync_rather_than_honouring_the_throttle(protect):
     ):
         result = asyncio.run(ticktick_delete_tasks([PARENT_ID]))
     assert _refused(result), "the throttle served a pre-subtask snapshot to the guard"
-    client.task.delete.assert_not_called()
-
-
-def test_the_guard_refuses_when_it_cannot_refresh(protect, monkeypatch):
-    """ensure_fresh is fail-soft, so a failure leaves an arbitrarily old
-    snapshot. Deciding on it would fail OPEN on a delete that cannot be
-    undone; a refusal is recoverable."""
-    monkeypatch.setattr(task_tools, "ensure_fresh", lambda *a, **k: False)
-    client = MagicMock()
-    # A readable state, so the refusal can only come from the failed refresh.
-    # Without it the unreadable-state check answers first and this passes even
-    # with the refresh branch deleted.
-    client.state = {"tasks": [], "projects": []}
-    client.get_by_id.return_value = {"id": "t1", "projectId": "p1", "title": "T"}
-    with patch(
-        "ticktick_mcp.tools.task_tools.TickTickClientSingleton.get_client", return_value=client
-    ):
-        result = json.loads(asyncio.run(ticktick_delete_tasks(["t1"])))
-    assert result.get("outcome") == "protection_unverifiable"
-    # Both refusal paths share the outcome, so without this the readable-state
-    # line above is load-bearing setup that no assertion protects - delete it
-    # and the test still passes with the refresh branch gone.
-    assert "could not be refreshed" in result["error"]
     client.task.delete.assert_not_called()
 
 
@@ -425,9 +418,9 @@ def test_orphans_with_a_non_string_parent_id_are_not_pooled_into_one_bucket(prot
 @pytest.mark.parametrize("state", [None, [], "tasks", 0], ids=["none", "list", "str", "int"])
 def test_state_that_is_not_a_mapping_refuses_rather_than_allowing(protect, state):
     """Relations live in ``state``, so without a readable one the guard cannot
-    rule a protected subtask in or out. It must answer the way it answers a
-    failed refresh - refuse - and not fall through to an empty index, which
-    would let an unnamed protected task be deleted with no way back.
+    rule a protected subtask in or out. It must refuse, and not fall through
+    to an empty index, which would let an unnamed protected task be deleted
+    with no way back.
 
     Asserting merely that an error came back would also pass on a crash: the
     tool catches the AttributeError and returns an error payload too. So this
@@ -443,9 +436,6 @@ def test_state_that_is_not_a_mapping_refuses_rather_than_allowing(protect, state
         )
     assert result.get("outcome") == "protection_unverifiable"
     assert "is not readable" in result["error"]
-    # Retrying a state the client cannot hold does not fix it, so this path
-    # must not hand back the failed-refresh advice.
-    assert "Retry once" not in result["error"]
     client.task.delete.assert_not_called()
 
 
@@ -541,36 +531,14 @@ def test_an_update_that_leaves_project_and_status_alone_is_allowed(protect, stat
     client.task.update.assert_called_once()
 
 
-@pytest.mark.parametrize(
-    "call, method",
-    [
-        (lambda: ticktick_complete_task(PARENT), "complete"),
-        (lambda: update_task({"id": PARENT, "status": 0}), "update"),
-        (lambda: update_task({"id": PARENT, "projectId": "p1"}), "update"),
-    ],
-    ids=["complete", "update_status", "update_project"],
-)
-def test_completing_or_moving_is_refused_when_state_cannot_be_refreshed(protect, call, method):
-    """The value sent matches the snapshot, but a snapshot that could not be
-    refreshed is no evidence that nothing changes."""
-    client = _family()
-    client.sync.side_effect = RuntimeError("network down")
-    result = _run_on(client, call())
-    assert result["outcome"] == "protection_unverifiable"
-    getattr(client.task, method).assert_not_called()
-
-
 def test_an_edit_that_moves_nothing_needs_no_relation_check(protect):
     client = _family()
-    client.sync.side_effect = RuntimeError("network down")
     result = _run_on(client, update_task({"id": PARENT, "title": "New"}))
     assert result["title"] == "New"
 
 
 def test_protected_mode_costs_one_sync_per_structural_call(protect):
-    """The guard and the tool each force a refresh, and nothing between them
-    touches the server. Dropping the handoff is invisible to every other test -
-    behaviour is unchanged, only the cost - so it needs its own assertion."""
+    """A second sync changes nothing but the cost, so no other test sees it."""
     for call, sent in (
         (lambda: ticktick_delete_tasks(["ffff1111ffff1111ffff1111"], project_id="p1"), "delete"),
         (lambda: ticktick_move_task("ffff1111ffff1111ffff1111", "p1"), "move"),

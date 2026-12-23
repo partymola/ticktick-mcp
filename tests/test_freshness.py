@@ -89,6 +89,26 @@ def test_force_ignores_backoff(monkeypatch):
     assert c.sync_calls == 2
 
 
+def test_a_failed_sync_ends_the_window_of_the_one_before(monkeypatch):
+    """The state is no longer the one that window vouched for."""
+    t = _clock(monkeypatch)
+    c = FakeClient()
+    fr.ensure_fresh(c)
+    c.fail = True
+    fr.ensure_fresh(c, force=True)
+    t["t"] += 1.0  # inside both the window and the backoff
+    assert fr.ensure_fresh(c) is False
+
+
+def test_the_reason_a_sync_failed_is_kept_until_one_succeeds():
+    c = FakeClient(fail=True)
+    fr.ensure_fresh(c)
+    assert "simulated sync failure" in fr.last_error()
+    c.fail = False
+    fr.ensure_fresh(c, force=True)
+    assert fr.last_error() is None
+
+
 def test_successful_sync_clears_backoff(monkeypatch):
     t = _clock(monkeypatch)
     c = FakeClient(fail=True)

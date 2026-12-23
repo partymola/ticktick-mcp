@@ -36,6 +36,7 @@ _FAIL_BACKOFF_SECONDS = 5.0
 # state is correct in production; tests reset it via reset_freshness_state().
 _last_sync_monotonic: Optional[float] = None
 _last_fail_monotonic: Optional[float] = None
+_last_error: Optional[str] = None
 
 
 def _ttl_seconds() -> float:
@@ -78,7 +79,7 @@ def ensure_fresh(client, force: bool = False) -> bool:
     so a transient API problem degrades reads to stale data rather than
     erroring the tool call.
     """
-    global _last_sync_monotonic, _last_fail_monotonic
+    global _last_sync_monotonic, _last_fail_monotonic, _last_error
 
     if client is None:
         return False
@@ -98,9 +99,19 @@ def ensure_fresh(client, force: bool = False) -> bool:
         client.sync()
     except Exception as exc:  # network / rate-limit / transient API error
         _last_fail_monotonic = time.monotonic()
+        # ticktick-py replaces state piece by piece, so an earlier success
+        # says nothing about what a sync that died leaves behind.
+        _last_sync_monotonic = None
+        _last_error = f"{type(exc).__name__}: {exc}"
         logger.warning("ensure_fresh: sync failed, serving stale state: %s", exc)
         return False
 
     _last_sync_monotonic = time.monotonic()
     _last_fail_monotonic = None
+    _last_error = None
     return True
+
+
+def last_error() -> Optional[str]:
+    """Why the most recent sync failed, or ``None`` if it did not."""
+    return _last_error

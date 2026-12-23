@@ -318,7 +318,8 @@ def test_update_task_refuses_a_project_the_account_does_not_have(project, stored
 def test_update_task_says_unverifiable_when_the_project_list_cannot_be_refreshed():
     client = _client(projects=[])
     client.get_by_id.return_value = {"id": "t1", "projectId": HOME, "title": "T"}
-    client.sync.side_effect = RuntimeError("network down")
+    # The task was read; only the second look for the project fails.
+    client.sync.side_effect = [None, RuntimeError("network down")]
     result = _update_with(client, WORK)
     assert result["outcome"] == "project_list_unverifiable"
     client.task.update.assert_not_called()

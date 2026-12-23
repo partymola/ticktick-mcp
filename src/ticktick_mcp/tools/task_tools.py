@@ -39,14 +39,14 @@ from ..completion_db import (
     is_processed,
     mark_processed,
 )
-from ..freshness import ensure_fresh
+from ..freshness import ensure_fresh, last_error
 from ..helpers import (
     ToolLogicError,
     format_response,
     require_ticktick_client,
 )
 from ..mcp_instance import mcp
-from ..projects import confirmed_project
+from ..projects import confirmed_project, is_known_project_id
 from ..projects import resolve_project_id as _resolve_project_id
 from ..verification import verify_mutation
 
@@ -298,9 +298,32 @@ def _protected_refusal(ids) -> Optional[str]:
     return None
 
 
-def _protected_relation_refusal(
-    client, ids, already_fresh: bool = False, own_parent: bool = True
-) -> Optional[str]:
+def _unread_refusal(client) -> Optional[str]:
+    """Sync, and refuse the change if that failed.
+
+    Everything a change sends is read from local state: the body of an update,
+    the list a task moves out of, the subtasks a protected task may be among.
+    """
+    if ensure_fresh(client, force=True):
+        return None
+    return _not_sent("A change is built on a fresh copy of your tasks, and that")
+
+
+def _not_sent(needed: str) -> str:
+    return format_response(
+        {
+            "outcome": "not_sent",
+            "status": "error",
+            "error": (
+                f"Nothing was sent to TickTick. {needed} could not be read ({last_error()}). "
+                "Try again in a moment. If it keeps failing, restart the server, or run "
+                "`ticktick-mcp auth` in a terminal to see what is wrong."
+            ),
+        }
+    )
+
+
+def _protected_relation_refusal(client, ids, own_parent: bool = True) -> Optional[str]:
     """Refuse when ``ids`` are unprotected but a protected task hangs off them.
 
     TickTick propagates delete/move through subtasks and lets a reparent
@@ -308,32 +331,23 @@ def _protected_relation_refusal(
     task reachable via its parent. ``own_parent=False`` checks only what is
     beneath the named task, for a change that leaves its parent as it is.
 
-    Forces a refresh itself, and refuses if that fails. The parent/child links
-    come out of local state, so on a snapshot it could not update the guard
-    cannot rule out a subtask attached elsewhere, and the delete it would
-    otherwise allow is not reversible. Owning the refresh here means no caller
-    has to place it correctly. Costs nothing when no task is protected: the
-    check below short-circuits first.
+    Reads the parent/child links out of local state, so call it only after
+    ``_unread_refusal`` let the change through.
     """
     if not PROTECTED_TASK_IDS or client is None:
         return None
-    # A caller that has just forced its own refresh passes already_fresh, so
-    # protected mode does not cost two full-account syncs per call.
-    if not (already_fresh or ensure_fresh(client, force=True)):
-        # ensure_fresh is fail-soft, so a failure leaves state at whatever it
-        # was - arbitrarily old on a long-lived server. Refuse rather than
-        # decide on it: a refusal is recoverable, the delete it would allow
-        # is not.
-        return _unverifiable_payload(
-            "could not be refreshed", "Retry once the connection recovers."
-        )
-    state = getattr(client, "state", None)
-    if not isinstance(state, dict):
-        # Same reasoning one step earlier: relations live in this mapping, so
-        # without it there is nothing to rule a protected subtask out with.
-        return _unverifiable_payload(
-            "is not readable",
-            "Retrying will not help: the client is not holding usable state.",
+    if not isinstance(getattr(client, "state", None), dict):
+        # Relations live in this mapping, so without it there is nothing to
+        # rule a protected subtask out with, and a delete cannot be undone.
+        return format_response(
+            {
+                "outcome": "protection_unverifiable",
+                "error": (
+                    "Refused: local state is not readable, so a protected task hanging off "
+                    "this one could not be ruled out. Retrying will not help: the client is "
+                    "not holding usable state."
+                ),
+            }
         )
     related = set()
     for task_id in ids:
@@ -388,20 +402,6 @@ def _descendants(client, task_id: str) -> list[str]:
                 found.append(child)
                 frontier.append(child)
     return found
-
-
-def _unverifiable_payload(cause: str, remedy: str) -> str:
-    """Both refusals share an outcome but not a remedy: a failed refresh clears
-    on its own, an unusable state does not."""
-    return format_response(
-        {
-            "outcome": "protection_unverifiable",
-            "error": (
-                f"Refused: local state {cause}, so a protected task hanging off "
-                f"this one could not be ruled out. {remedy}"
-            ),
-        }
-    )
 
 
 def _refusal_payload(hits: list, relation: str) -> str:
@@ -739,6 +739,15 @@ async def ticktick_create_task(
 
     try:
         project_id = _resolve_project_id(client, project_id)
+        # The resolver passes on what it cannot place. After a failed sync that
+        # may be a name, which TickTick would take for an id.
+        if (
+            project_id is not None
+            and not is_known_project_id(client, project_id)
+            and not ensure_fresh(client)
+        ):
+            return _not_sent(f"The project list, needed to find {project_id!r},")
+
         # --- Date parsing first, so bad input surfaces with a clear error. ---
         tz_for_dates = time_zone or _local_tz_name()
         start_dt: Optional[datetime.datetime] = None
@@ -889,7 +898,8 @@ async def update_task(task_object: TaskObject) -> str:
         On failure: ``{"error": "...", "status": "error"}``. With
         ``outcome: "project_list_unverifiable"`` the project list could not
         be refreshed to confirm ``projectId``, so retry rather than
-        concluding the project is gone.
+        concluding the project is gone. With ``outcome: "not_sent"`` your
+        tasks could not be read first, so nothing was sent.
 
     Limitations:
         - A fetched task may be sent back whole. The fields this tool cannot
@@ -966,7 +976,9 @@ async def update_task(task_object: TaskObject) -> str:
 
         # Sync before reading the task we are about to overlay-and-POST: an
         # update built on a stale snapshot can re-POST stale fields.
-        fresh = ensure_fresh(client, force=True)
+        refusal = _unread_refusal(client)
+        if refusal is not None:
+            return refusal
 
         existing = client.get_by_id(task_object.id)
         if not isinstance(existing, dict):
@@ -1008,14 +1020,12 @@ async def update_task(task_object: TaskObject) -> str:
         # A whole task sent back names both fields and changes neither.
         if any(
             field in task_object.model_fields_set
-            and (not fresh or getattr(task_object, field) != existing.get(field, unset))
+            and getattr(task_object, field) != existing.get(field, unset)
             for field, unset in (("projectId", None), ("status", 0))
         ):
-            relation_refusal = _protected_relation_refusal(
-                client, (task_object.id,), already_fresh=fresh, own_parent=False
-            )
-            if relation_refusal is not None:
-                return relation_refusal
+            refusal = _protected_relation_refusal(client, (task_object.id,), own_parent=False)
+            if refusal is not None:
+                return refusal
 
         # get_by_id returns {} (an empty dict -- still a dict, so it slips past
         # the guard above) for any id not in local sync state: typically a
@@ -1217,11 +1227,9 @@ async def ticktick_delete_tasks(
         # work off one refresh. A task missing from a stale snapshot falls to
         # the project_id branch, which deletes using the caller's project
         # rather than the task's own and still reports success.
-        fresh = ensure_fresh(client, force=True)
-
-        relation_refusal = _protected_relation_refusal(client, ids, already_fresh=fresh)
-        if relation_refusal is not None:
-            return relation_refusal
+        refusal = _unread_refusal(client) or _protected_relation_refusal(client, ids)
+        if refusal is not None:
+            return refusal
 
         project_id = _resolve_project_id(client, project_id)
 
@@ -1419,13 +1427,11 @@ async def ticktick_complete_task(task_id: str) -> str:
         client = TickTickClientSingleton.get_client()
 
         # Sync before reading the body we are about to POST to /complete.
-        fresh = ensure_fresh(client, force=True)
-
-        relation_refusal = _protected_relation_refusal(
-            client, (task_id,), already_fresh=fresh, own_parent=False
+        refusal = _unread_refusal(client) or _protected_relation_refusal(
+            client, (task_id,), own_parent=False
         )
-        if relation_refusal is not None:
-            return relation_refusal
+        if refusal is not None:
+            return refusal
 
         task_obj = client.get_by_id(task_id)
         if not isinstance(task_obj, dict) or not task_obj or "projectId" not in task_obj:
@@ -1531,11 +1537,9 @@ async def ticktick_move_task(task_id: str, new_project_id: str) -> str:
         # off one refresh. task.move() takes fromProjectId out of the body
         # fetched here, so a snapshot inside the throttle window would move the
         # task out of the wrong project.
-        fresh = ensure_fresh(client, force=True)
-
-        relation_refusal = _protected_relation_refusal(client, (task_id,), already_fresh=fresh)
-        if relation_refusal is not None:
-            return relation_refusal
+        refusal = _unread_refusal(client) or _protected_relation_refusal(client, (task_id,))
+        if refusal is not None:
+            return refusal
 
         new_project_id = _resolve_project_id(client, new_project_id)
         task_obj = client.get_by_id(task_id)
@@ -1622,13 +1626,11 @@ async def ticktick_make_subtask(parent_task_id: str, child_task_id: str) -> str:
 
         # Forced first, so the guard and both pre-reads work off one refresh.
         # Both ends are read from local state and sent back.
-        fresh = ensure_fresh(client, force=True)
-
-        relation_refusal = _protected_relation_refusal(
-            client, (parent_task_id, child_task_id), already_fresh=fresh
+        refusal = _unread_refusal(client) or _protected_relation_refusal(
+            client, (parent_task_id, child_task_id)
         )
-        if relation_refusal is not None:
-            return relation_refusal
+        if refusal is not None:
+            return refusal
 
         child = client.get_by_id(child_task_id)
         if not isinstance(child, dict) or not child:
