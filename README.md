@@ -234,7 +234,9 @@ TICKTICK_MCP_PROTECTED_TASK_IDS="60ca9dbc8f08516d9dd56324,60ca9dbc8f08516d9dd563
 
 `ticktick_update_task`, `ticktick_complete_task`, `ticktick_delete_tasks`, `ticktick_move_task` and `ticktick_make_subtask` then refuse any call naming a protected task, returning `outcome: "protected_task"`. No request that reads or writes the task is sent. A batch delete containing a protected ID is refused in full rather than partially applied, since a partial delete cannot be undone.
 
-Because a change to a task can take its subtasks with it, `delete`, `move` and `make_subtask` also refuse when a protected task is the parent or the subtask of a task you named. `complete` refuses when a protected task is anywhere beneath the task you named, and so does an `update` that changes the task's project or status. If your tasks could not be read to check, the change is refused. IDs are matched ignoring surrounding whitespace, quotes and case. Any other ID that is not plain letters and digits is refused, whether or not protection is configured. Reading protected tasks always works.
+Because a change to a task can take its subtasks with it, `delete`, `move` and `make_subtask` also refuse when a protected task is the parent or the subtask of a task you named. `complete` refuses when a protected task is anywhere beneath the task you named, and so does an `update` that changes the task's project or status. If your tasks could not be read to check, the change is refused. A protected ID is recognised whatever its case, and with spaces or quotes around it. Reading protected tasks always works.
+
+Whether or not anything is protected, these tools accept only letters and digits in a task ID, so one with spaces or quotes around it is refused.
 
 Credentials (`TICKTICK_CLIENT_ID`, `TICKTICK_CLIENT_SECRET`, `TICKTICK_REDIRECT_URI`, `TICKTICK_USERNAME`, `TICKTICK_PASSWORD`) are read from the `.env` file or, if absent, directly from the environment.
 
