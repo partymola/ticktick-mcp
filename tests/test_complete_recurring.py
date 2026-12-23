@@ -34,8 +34,9 @@ class TestIsRecurring:
     def test_repeat_task_id(self):
         assert _is_recurring({"repeatTaskId": "abc"}) is True
 
-    def test_repeat_first_date(self):
-        assert _is_recurring({"repeatFirstDate": "2026-07-10T23:00:00.000+0000"}) is True
+    def test_a_first_date_alone_is_not_recurring(self):
+        """It says when a series began, not that there is one now."""
+        assert _is_recurring({"repeatFirstDate": "2026-07-10T23:00:00.000+0000"}) is False
 
     def test_repeat_from_zero_is_not_recurring(self):
         assert _is_recurring({"repeatFrom": "0"}) is False
@@ -75,6 +76,31 @@ class TestCompleteRecurring:
         assert parsed["next_occurrence_id"] == "r1"
         # No false "status still indicates open" warning.
         assert "_verification_warnings" not in parsed
+
+    @pytest.mark.parametrize("moved", [None, "startDate", "dueDate"])
+    def test_a_recurring_task_that_did_not_move_is_uncertain(self, mock_client, moved):
+        """Its open status proves nothing: it is open before and after."""
+        task_obj = {
+            "id": "r3",
+            "projectId": "p1",
+            "status": 0,
+            "repeatFlag": "RRULE:FREQ=DAILY;INTERVAL=1",
+            "startDate": "2026-05-31T08:00:00.000+0000",
+            "dueDate": "2026-05-31T09:00:00.000+0000",
+        }
+        after = dict(task_obj, **({moved: "2026-06-01T08:00:00.000+0000"} if moved else {}))
+        mock_client.get_by_id = MagicMock(side_effect=[task_obj, after])
+
+        with patch(
+            "ticktick_mcp.tools.task_tools.TickTickClientSingleton.get_client",
+            return_value=mock_client,
+        ):
+            parsed = json.loads(run(ticktick_complete_task(task_id="r3")))
+
+        assert parsed["outcome"] == ("completed_recurring" if moved else "uncertain")
+        assert ("next_occurrence_id" in parsed) is bool(moved)
+        assert ("_verification_warnings" in parsed) is not bool(moved)
+        assert "completion_recorded" not in parsed
 
     def test_completed_in_place_is_success(self, mock_client):
         """Recurring task with no live rule completes in place (refetch empty) -> success."""

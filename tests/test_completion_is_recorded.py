@@ -153,7 +153,8 @@ def test_a_recurring_rollforward_does_not_record_the_series_id(mock_client):
     """Completing a recurring task rolls the same id forward and files the
     completed instance under a new id, so the series id is not the one the
     queue shows and a row under it is keyed on the wrong one."""
-    result = _complete(mock_client, RECURRING_TASK, {**OPEN_TASK, "status": 0})
+    next_occurrence = {**RECURRING_TASK, "dueDate": "2026-06-08T08:00:00.000+0000"}
+    result = _complete(mock_client, RECURRING_TASK, next_occurrence)
 
     assert result["outcome"] == "completed_recurring"
     assert "completion_recorded" not in result

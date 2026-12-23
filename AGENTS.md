@@ -72,9 +72,9 @@ Each of these is a claim that is true of the code but lives where the suite as w
 
 `ticktick_complete_task` tags its result with an additive `outcome`:
 
-- `completed_recurring` (with `next_occurrence_id`) when a recurring task rolls forward on completion - the same id reappears as the next occurrence (status 0, due date advanced).
+- `completed_recurring` (with `next_occurrence_id`) when a recurring task rolls forward on completion - the same id reappears as the next occurrence (status 0, due date advanced). It is claimed only when `startDate` or `dueDate` moved, because the task is open before and after.
 - `completed` on every other success: a task refetched at status 2, and a task that left the active list and cannot be refetched. The second carries no warning, because it is the ordinary result and a warning there is one nobody can act on. Absence from the list `complete()` has just synced is treated as completion, and a non-recurring completion that did not take normally leaves the task listed, which lands on `uncertain`. **The residual is deliberate:** a task completed or deleted elsewhere (if the POST still answers 200, which is unmeasured), or a sync response too degraded to list it, reads the same way and writes a row, and a warning on this branch would fire identically in those states, so it could not tell them apart. Pinned by `test_leaving_the_active_list_carries_no_warning`, which fixes the refetch at `{}` and so does not prove the absence means anything.
-- `uncertain` when a non-recurring task is still open after completing. Something did not take, and labelling it `completed` would assert a success the code cannot back.
+- `uncertain` when a non-recurring task is still open after completing, or a recurring one kept its dates (`test_a_recurring_task_that_did_not_move_is_uncertain`). Something did not take, and labelling it `completed` would assert a success the code cannot back.
 
 Every success path is tagged, so a caller branches on `outcome` alone and never has to read warning text. That matters most for `completed_recurring`, which comes back at status 0 and reads as a failure to anything checking status.
 

@@ -16,6 +16,7 @@ from ticktick_mcp.tools.task_tools import ticktick_complete_task
 TASK = "aaaaaaaaaaaaaaaaaaaaaaaa"
 OPEN_TASK = {"id": TASK, "projectId": "p1", "title": "T", "status": 0}
 DONE_TASK = {"id": TASK, "projectId": "p1", "title": "T", "status": 2}
+NEXT_OCCURRENCE = {**OPEN_TASK, "dueDate": "2026-06-08T08:00:00.000+0000"}
 
 
 @pytest.fixture
@@ -47,7 +48,7 @@ def test_completion_that_leaves_the_active_list_is_tagged(mock_client):
 
 def test_recurring_rollforward_is_tagged(mock_client):
     recurring_before = {**OPEN_TASK, "repeatFlag": "RRULE:FREQ=WEEKLY"}
-    result = _run(mock_client, recurring_before, {**OPEN_TASK, "status": 0})
+    result = _run(mock_client, recurring_before, NEXT_OCCURRENCE)
     assert result["outcome"] == "completed_recurring"
 
 
@@ -56,7 +57,7 @@ def test_recurring_rollforward_is_tagged(mock_client):
 
 def test_recurring_rollforward_still_reports_the_next_occurrence(mock_client):
     recurring_before = {**OPEN_TASK, "repeatFlag": "RRULE:FREQ=WEEKLY"}
-    result = _run(mock_client, recurring_before, {**OPEN_TASK, "status": 0})
+    result = _run(mock_client, recurring_before, NEXT_OCCURRENCE)
     assert result["next_occurrence_id"] == TASK
 
 

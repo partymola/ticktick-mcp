@@ -644,15 +644,15 @@ def _clear_reminders(client, explicit: dict, landed: dict) -> tuple[dict, list[s
 def _is_recurring(task: dict) -> bool:
     """True if ``task`` carries recurrence metadata.
 
-    Keyed on the PRESENCE of any recurrence field, not on ``repeatFlag``
-    alone: a live recurring task can have an empty ``repeatFlag`` while still
-    carrying ``repeatFrom`` / ``repeatTaskId`` / ``repeatFirstDate``.
+    Not keyed on ``repeatFlag`` alone: a live recurring task can have an empty
+    one while still carrying ``repeatFrom`` / ``repeatTaskId``.
     ``repeatFrom`` is a mode field (``"0"`` = from due date, ``"2"`` = from
     completion date), so its mere presence signals recurrence.
+    ``repeatFirstDate`` alone does not count: it says when a series began.
     """
     if not isinstance(task, dict):
         return False
-    if task.get("repeatTaskId") or task.get("repeatFirstDate"):
+    if task.get("repeatTaskId"):
         return True
     if task.get("repeatFrom") not in (None, "", "0"):
         return True
@@ -1398,8 +1398,9 @@ async def ticktick_complete_task(task_id: str) -> str:
         is returned at status=2.
         ``completed_recurring``: the next occurrence, at status=0, with
         ``next_occurrence_id``.
-        ``uncertain``: a non-recurring task is still open, with
-        ``_verification_warnings`` saying so.
+        ``uncertain``: the completion did not show. A non-recurring task is
+        still open, or a recurring one kept its dates.
+        ``_verification_warnings`` says which.
         ``completion_recorded`` reports whether the local record was
         written. Present only when a non-recurring task completed; absent
         wherever nothing was recorded, which is every recurring completion
@@ -1448,10 +1449,9 @@ async def ticktick_complete_task(task_id: str) -> str:
         refetched = client.get_by_id(task_id)
 
         # A recurring task rolls forward on completion: the SAME id reappears
-        # as the next occurrence (status 0, due date advanced). That is a
-        # successful completion, not a failure -- report it as such instead
-        # of the misleading "status still indicates open" warning the
-        # non-recurring path would emit.
+        # as the next occurrence (status 0, due date advanced). It is open
+        # either way, so only its dates tell a completion that took from one
+        # that did not.
         rolled_forward = (
             recurring
             and isinstance(refetched, dict)
@@ -1460,8 +1460,16 @@ async def ticktick_complete_task(task_id: str) -> str:
         )
         if rolled_forward:
             result = dict(refetched)
-            result["outcome"] = "completed_recurring"
-            result["next_occurrence_id"] = refetched.get("id")
+            if any(refetched.get(d) != task_obj.get(d) for d in ("startDate", "dueDate")):
+                result["outcome"] = "completed_recurring"
+                result["next_occurrence_id"] = refetched.get("id")
+            else:
+                result["outcome"] = "uncertain"
+                result["_verification_warnings"] = [
+                    "post-complete verification failed: the task's dates did not move to a "
+                    "next occurrence. Check it in the TickTick app before completing it "
+                    "again, which could skip one."
+                ]
             return format_response(result)
 
         if not isinstance(refetched, dict) or not refetched:
