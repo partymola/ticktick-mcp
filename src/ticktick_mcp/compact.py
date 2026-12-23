@@ -15,7 +15,7 @@ and the fields to change, and reads the rest of the task itself.
 
 import logging
 from datetime import date
-from typing import Any
+from typing import Any, Optional
 
 from .helpers import _parse_due_date, format_response
 
@@ -102,6 +102,7 @@ def render_task_list(
     tasks: Any,
     detail: str = DETAIL_COMPACT,
     char_budget: int = DEFAULT_CHAR_BUDGET,
+    stale_note: Optional[str] = None,
 ) -> str:
     """Serialise a task list for an MCP list tool.
 
@@ -110,16 +111,18 @@ def render_task_list(
     (the default) drops heavy fields and, if the compact payload would still
     exceed ``char_budget``, returns the soonest-due tasks up to the budget and
     appends an explicit truncation note. Nothing is ever dropped silently.
+    ``stale_note`` becomes a last element of its own in either view.
     """
     # Defensive: callers pass lists, but never crash on a stray shape.
     if not isinstance(tasks, list):
         return format_response(tasks)
 
+    last = [{"_stale_note": stale_note}] if stale_note else []
     if detail == DETAIL_FULL:
-        return format_response(tasks)
+        return format_response(tasks + last)
 
     compacted = [compact_task(t) for t in tasks]
-    rendered = format_response(compacted)
+    rendered = format_response(compacted + last)
     if len(rendered) <= char_budget:
         return rendered
 
@@ -127,7 +130,7 @@ def render_task_list(
     ordered = sorted(compacted, key=_due_sort_key)
     kept: list = []
     for item in ordered:
-        if len(format_response(kept + [item])) > char_budget - _NOTE_RESERVE:
+        if len(format_response(kept + [item] + last)) > char_budget - _NOTE_RESERVE:
             break
         kept.append(item)
 
@@ -147,4 +150,4 @@ def render_task_list(
         "_omitted_count": omitted,
         "_total_count": len(compacted),
     }
-    return format_response(kept + [note])
+    return format_response(kept + [note] + last)

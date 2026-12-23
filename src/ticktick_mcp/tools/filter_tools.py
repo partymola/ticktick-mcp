@@ -29,7 +29,7 @@ from pydantic import BaseModel, ConfigDict, field_validator
 
 from ..client import TickTickClientSingleton
 from ..compact import DETAIL_COMPACT, normalise_detail, render_task_list
-from ..freshness import ensure_fresh
+from ..freshness import ensure_fresh, stale_note
 from ..helpers import (
     ToolLogicError,
     _get_all_tasks_from_ticktick,
@@ -730,7 +730,9 @@ async def ticktick_filter_tasks(filter_criteria: Any, detail: str = DETAIL_COMPA
         once per throttle window (default 15s,
         ``TICKTICK_MCP_SYNC_TTL_SECONDS``); a change made elsewhere within
         that window may not be visible yet -- call ``ticktick_sync`` to force
-        a refresh. Completed queries are always fetched live.
+        a refresh. If the sync failed, a last ``_stale_note`` element says
+        the list comes from an earlier copy, an empty list included.
+        Completed queries are always fetched live.
 
     Limitations:
         - TickTick answers at most 100 completed tasks at a time. A
@@ -784,8 +786,9 @@ async def ticktick_filter_tasks(filter_criteria: Any, detail: str = DETAIL_COMPA
         # The completed branch fetches live via get_completed, so it needs no
         # sync of its own. Confirming an unknown project or tag above can
         # still force one.
-        if property_filter.status != "completed":
-            ensure_fresh(client)
+        note = None
+        if property_filter.status != "completed" and not ensure_fresh(client):
+            note = stale_note()
         results = await TaskFilterer().filter(
             property_filter=property_filter,
             sort_by_priority=sort_by_priority,
@@ -801,4 +804,4 @@ async def ticktick_filter_tasks(filter_criteria: Any, detail: str = DETAIL_COMPA
         logger.error("ticktick_filter_tasks: unexpected error: %s", exc, exc_info=True)
         return format_response({"error": f"unexpected error: {exc}", "status": "error"})
 
-    return render_task_list(results, detail=detail)
+    return render_task_list(results, detail=detail, stale_note=note)

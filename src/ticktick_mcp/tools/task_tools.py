@@ -40,7 +40,7 @@ from ..completion_db import (
     is_processed,
     mark_processed,
 )
-from ..freshness import ensure_fresh, last_error
+from ..freshness import ensure_fresh, last_error, stale_note
 from ..helpers import (
     ToolLogicError,
     format_response,
@@ -113,6 +113,7 @@ _BOOKKEEPING_FIELDS: frozenset[str] = (_V2_OMITTED_FIELDS - {"deleted"}) | {
     "outcome",
     "completion_recorded",
     "next_occurrence_id",
+    "_stale_note",
     "_verification_warnings",
 }
 
@@ -1451,6 +1452,8 @@ async def ticktick_get_tasks_from_project(project_id: str, detail: str = DETAIL_
         element reports how many were omitted -- nothing is dropped
         silently.
         Full: JSON list of raw task objects (empty list if none).
+        In either view, a last ``_stale_note`` element means your tasks could
+        not be refreshed and the list comes from an earlier copy.
         On failure: ``{"error": "...", "status": "error"}``.
 
     Limitations:
@@ -1476,20 +1479,23 @@ async def ticktick_get_tasks_from_project(project_id: str, detail: str = DETAIL_
     except ValueError as exc:
         return format_response({"error": str(exc), "status": "error"})
 
+    note = None
     try:
         client = TickTickClientSingleton.get_client()
 
-        ensure_fresh(client)
+        if not ensure_fresh(client):
+            note = stale_note()
         project_id = _resolve_project_id(client, project_id)
         tasks = client.task.get_from_project(project_id)
         if tasks is None:
             tasks = []
         elif isinstance(tasks, dict):
             tasks = [tasks]
-        return render_task_list(list(tasks), detail=detail)
+        return render_task_list(list(tasks), detail=detail, stale_note=note)
     except Exception as exc:
         logger.error("ticktick_get_tasks_from_project failed: %s", exc, exc_info=True)
-        return format_response({"error": str(exc), "status": "error"})
+        error = f"{exc}. {note}" if note else str(exc)
+        return format_response({"error": error, "status": "error"})
 
 
 # --- complete_task ---
@@ -1871,6 +1877,8 @@ async def ticktick_get_by_id(obj_id: str) -> str:
     Returns:
         JSON object of the matching record, or an empty object ``{}`` if
         nothing has that id. Branch on emptiness.
+        If your tasks could not be refreshed, a record found carries
+        ``_stale_note``, and one not found is an error rather than ``{}``.
         On failure: ``{"error": "...", "status": "error"}``.
 
     Freshness:
@@ -1884,9 +1892,15 @@ async def ticktick_get_by_id(obj_id: str) -> str:
     """
     try:
         client = TickTickClientSingleton.get_client()
-        ensure_fresh(client)
+        fresh = ensure_fresh(client)
         obj = client.get_by_id(obj_id)
-        return format_response(obj)
+        if fresh:
+            return format_response(obj)
+        if not obj:
+            return format_response(
+                {"error": f"{obj_id!r} was not found. {stale_note()}", "status": "error"}
+            )
+        return format_response({**obj, "_stale_note": stale_note()})
     except Exception as exc:
         logger.error("ticktick_get_by_id failed: %s", exc, exc_info=True)
         return format_response({"error": str(exc), "status": "error"})

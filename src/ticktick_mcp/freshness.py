@@ -112,6 +112,14 @@ def ensure_fresh(client, force: bool = False) -> bool:
     return True
 
 
+def stale_note() -> str:
+    """What a reply read from local state says after ``ensure_fresh`` failed."""
+    return (
+        f"Your tasks could not be refreshed from TickTick ({_last_error}), so this comes from "
+        "an earlier copy. A change made since does not show."
+    )
+
+
 def last_error() -> Optional[str]:
     """Why the most recent sync failed, or ``None`` if it did not."""
     return _last_error

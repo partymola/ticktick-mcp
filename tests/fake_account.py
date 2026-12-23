@@ -60,6 +60,10 @@ class FakeAccount:
         lists = [self.state[search]] if search else self.state.values()
         return next((o for objects in lists for o in objects if o.get("id") == obj_id), {})
 
+    def get_by_fields(self, search=None, **fields):
+        found = [o for o in self.state[search] if fields.items() <= o.items()]
+        return found[0] if len(found) == 1 else found
+
     def http_post(self, url, json=None, **kwargs):
         path = url.removeprefix("https://ticktick.invalid")
         self.sent.append((path, copy.deepcopy(json)))
