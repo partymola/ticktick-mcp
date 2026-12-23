@@ -307,9 +307,7 @@ class TestTheCriteriaThatNeedNoClient:
 
     @pytest.mark.parametrize("key", ["tag_label", "project_id"])
     def test_a_padded_text_criterion_is_trimmed_rather_than_kept(self, key):
-        """Checking a value without trimming it leaves the defect in place:
-        a tag is matched by exact membership, so a padded one matches nothing
-        and answers with the empty list this check exists to prevent."""
+        """So a refusal further on quotes the name without its padding."""
         pf, _, _ = _build_property_filter({key: "  work  "})
         assert getattr(pf, key) == "work"
 

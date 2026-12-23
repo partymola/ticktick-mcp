@@ -37,7 +37,7 @@ from ..helpers import (
     require_ticktick_client,
 )
 from ..mcp_instance import mcp
-from ..projects import PROJECT_UNVERIFIABLE, confirm_project_id
+from ..projects import PROJECT_UNVERIFIABLE, _fold, confirm_project_id
 
 logger = logging.getLogger(__name__)
 
@@ -239,7 +239,7 @@ class PropertyFilter(BaseModel):
 
         if self.tag_label is not None:
             tags = task.get("tags") or []
-            if self.tag_label not in tags:
+            if _fold(self.tag_label) not in [_fold(tag) for tag in tags]:
                 return False
 
         task_status = task.get("status", 0)
@@ -452,9 +452,7 @@ def _as_written(value: Any) -> Any:
 def _checked_text(criteria: dict, key: str) -> Optional[str]:
     """Return a non-empty, trimmed string criterion, or ``None`` if unset.
 
-    Trimmed, not merely checked: `tag_label` is matched by exact membership
-    against a task's tags, so a padded value would match nothing and answer
-    with the empty list this whole check exists to prevent.
+    Trimmed, so a refusal further on quotes the name without its padding.
     """
     value = criteria.get(key)
     if value is None:
@@ -631,6 +629,63 @@ def _confirmed_project(client, value: Optional[str]) -> tuple[Optional[str], Opt
     )
 
 
+def _tag_name(client, wanted: str) -> Optional[str]:
+    """The ``name`` tasks carry for a tag given by its name or its label, from
+    the tag list or, failing that, from an open task that carries it."""
+    state = getattr(client, "state", None)
+    if not isinstance(state, dict):
+        return None
+    tags = [t for t in state.get("tags") or [] if isinstance(t, dict)]
+    for key in ("name", "label"):  # a name wins over another tag's label
+        for tag in tags:
+            if not isinstance(tag.get("name"), str) or not isinstance(tag.get(key), str):
+                continue
+            if _fold(tag[key]) == _fold(wanted):
+                return tag["name"]
+    for task in state.get("tasks") or []:
+        for name in task.get("tags") or []:
+            if _fold(name) == _fold(wanted):
+                return name
+    return None
+
+
+def _confirmed_tag(client, value: Optional[str]) -> tuple[Optional[str], Optional[str]]:
+    """Resolve ``value`` to a tag's stored name, or return an error reply.
+
+    Same shape and same two refusals as ``_confirmed_project``: a tag list
+    that could not be refreshed is no evidence that a tag is missing.
+    """
+    if value is None:
+        return None, None
+
+    name = _tag_name(client, value)
+    if name is not None:
+        return name, None
+
+    refreshed = ensure_fresh(client, force=True)
+    if not refreshed or not isinstance(getattr(client, "state", None), dict):
+        return None, format_response(
+            {
+                "outcome": "tag_list_unverifiable",
+                "status": "error",
+                "error": (
+                    "Could not read the tag list, so this tag could not be confirmed. "
+                    "Retry once the connection recovers."
+                ),
+            }
+        )
+
+    name = _tag_name(client, value)
+    if name is not None:
+        return name, None
+    return None, format_response(
+        {
+            "status": "error",
+            "error": f"No tag matches {value!r}. List them with ticktick_get_all(search='tags').",
+        }
+    )
+
+
 # --- Public MCP tool ---
 
 
@@ -671,8 +726,9 @@ async def ticktick_filter_tasks(filter_criteria: Any, detail: str = DETAIL_COMPA
             * ``priority`` (int): 0=None, 1=Low, 3=Medium, 5=High. Must be
               a JSON integer; the string ``"3"`` and the float ``3.0`` are
               errors, as is any other value.
-            * ``tag_label`` (str): Tag name (case-sensitive), non-empty.
-              Surrounding whitespace is trimmed.
+            * ``tag_label`` (str): Tag name as TickTick shows it
+              (case-insensitive, trimmed). A tag the account does not have
+              is an error.
             * ``due_start_date`` / ``due_end_date`` (str): ISO date or
               datetime strings; only used when ``status='uncompleted'``.
               A value that cannot be read as a date is an error, so a
@@ -700,10 +756,10 @@ async def ticktick_filter_tasks(filter_criteria: Any, detail: str = DETAIL_COMPA
         returned and a final ``_truncation_note`` element reports how
         many were omitted -- nothing is dropped silently. On invalid
         input or backend failure: ``{"error": "...", "status": "error"}``.
-        One error carries an extra key: ``outcome:
-        "project_list_unverifiable"`` means the project list could not be
-        refreshed to confirm ``project_id``, so retry rather than
-        concluding the project is gone.
+        Two errors carry an extra key: ``outcome:
+        "project_list_unverifiable"`` or ``"tag_list_unverifiable"`` means
+        the list could not be refreshed to confirm ``project_id`` or
+        ``tag_label``, so retry rather than concluding it is gone.
 
     Freshness:
         Uncompleted queries read local state, synced from the server at most
@@ -755,9 +811,14 @@ async def ticktick_filter_tasks(filter_criteria: Any, detail: str = DETAIL_COMPA
             return refusal
         property_filter.project_id = resolved_project
 
+        resolved_tag, refusal = _confirmed_tag(client, property_filter.tag_label)
+        if refusal is not None:
+            return refusal
+        property_filter.tag_label = resolved_tag
+
         # The completed branch fetches live via get_completed, so it needs no
-        # sync of its own. Confirming an unknown project above can still force
-        # one, on its way to a refusal.
+        # sync of its own. Confirming an unknown project or tag above can
+        # still force one.
         if property_filter.status != "completed":
             ensure_fresh(client)
         results = await TaskFilterer().filter(
