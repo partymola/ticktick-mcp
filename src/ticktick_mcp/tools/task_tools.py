@@ -49,6 +49,7 @@ from ..mcp_instance import mcp
 from ..projects import confirmed_project, is_known_project_id
 from ..projects import resolve_project_id as _resolve_project_id
 from ..verification import verify_mutation
+from ..writes import NOT_READ_BACK, send
 
 logger = logging.getLogger(__name__)
 
@@ -813,9 +814,10 @@ async def ticktick_create_task(
         if time_zone is not None and "timeZone" not in task_dict:
             task_dict["timeZone"] = time_zone
 
-        created = client.task.create(task_dict)
+        created, synced = send(client.task.create, task_dict)
 
-        warnings = list(verify_mutation("create", task_dict, created or {}))
+        warnings = [] if synced else [NOT_READ_BACK]
+        warnings += verify_mutation("create", task_dict, created or {})
         # Read all-day off what was built and created, not off the request:
         # ticktick-py infers it when start and due are both exact midnight, so
         # a caller who never passed all_day can still get an all-day task, and
@@ -892,9 +894,9 @@ async def update_task(task_object: TaskObject) -> str:
         ``outcome`` is added when TickTick answered with nothing and the
         task was read back instead. ``updated``: it holds every value sent.
         ``no_op``: it did not change, so the update did not apply.
-        ``unconfirmed``: some values sent are not in it, and
-        ``_verification_warnings`` names each; look at the task before
-        sending them again.
+        ``unconfirmed``: some values sent are not in it, or it could not be
+        read back at all. ``_verification_warnings`` says which; look at the
+        task before sending them again.
         On failure: ``{"error": "...", "status": "error"}``. With
         ``outcome: "project_list_unverifiable"`` the project list could not
         be refreshed to confirm ``projectId``, so retry rather than
@@ -1112,7 +1114,29 @@ async def update_task(task_object: TaskObject) -> str:
             merged["reminders"] = [_normalise_reminder(r) for r in merged["reminders"]]
             merged["reminders"] = [r for r in merged["reminders"] if r is not None]
 
-        updated = client.task.update(merged)
+        updated, synced = send(client.task.update, merged)
+
+        if not synced:
+            # No re-read and no reminder clear: both work from local state,
+            # and the clear would send the old task back over this update.
+            if isinstance(updated, dict) and updated:
+                result = dict(updated)
+                warnings = [NOT_READ_BACK] + verify_mutation("update", merged, updated) + warnings
+            else:
+                result = {"id": task_object.id, "outcome": "unconfirmed"}
+                warnings.insert(
+                    0,
+                    "TickTick answered with nothing and your tasks could not be read back, so "
+                    "this update may not have applied. Read the task with ticktick_get_by_id "
+                    "before sending it again.",
+                )
+            if explicit.get("reminders") == [] and (not existing or existing.get("reminders")):
+                warnings.append(
+                    "reminders: not removed, because that needs the task read back first. "
+                    "Send reminders: [] again on its own."
+                )
+            result["_verification_warnings"] = warnings
+            return format_response(result)
 
         # An empty / non-dict API response means the server echoed nothing.
         # That is how the open-API update can silently no-op (e.g. trying to
@@ -1279,7 +1303,7 @@ async def ticktick_delete_tasks(
                     subtasks[sub] = {"id": sub, "title": title} if title else {"id": sub}
 
         payload = tasks_to_delete[0] if input_was_string else tasks_to_delete
-        api_response = client.task.delete(payload)
+        api_response, synced = send(client.task.delete, payload)
 
         result: dict[str, Any] = {
             "status": "success",
@@ -1289,12 +1313,12 @@ async def ticktick_delete_tasks(
         }
         if subtasks:
             result["subtasks_deleted"] = list(subtasks.values())
-        if missing_ids or invalid_ids:
-            warning_parts = []
-            if missing_ids:
-                warning_parts.append(f"Missing IDs not deleted: {', '.join(missing_ids)}")
-            if invalid_ids:
-                warning_parts.append(f"Invalid IDs skipped: {', '.join(invalid_ids)}")
+        warning_parts = [] if synced else [NOT_READ_BACK]
+        if missing_ids:
+            warning_parts.append(f"Missing IDs not deleted: {', '.join(missing_ids)}")
+        if invalid_ids:
+            warning_parts.append(f"Invalid IDs skipped: {', '.join(invalid_ids)}")
+        if warning_parts:
             result["warnings"] = "; ".join(warning_parts)
         return format_response(result)
 
@@ -1395,16 +1419,19 @@ async def ticktick_complete_task(task_id: str) -> str:
         After a completion call, a JSON object carrying ``outcome``.
         ``completed``: the task is no longer open. It has usually left the
         active list, so no task object comes back; one that can still be read
-        is returned at status=2.
+        is returned at status=2. If ``_verification_warnings`` says your tasks
+        could not be read back, a recurring task answers this too, without
+        its next occurrence.
         ``completed_recurring``: the next occurrence, at status=0, with
         ``next_occurrence_id``.
         ``uncertain``: the completion did not show. A non-recurring task is
         still open, or a recurring one kept its dates.
         ``_verification_warnings`` says which.
         ``completion_recorded`` reports whether the local record was
-        written. Present only when a non-recurring task completed; absent
-        wherever nothing was recorded, which is every recurring completion
-        and ``outcome: "uncertain"``. The task is complete either way.
+        written. Present only when a non-recurring task was seen to
+        complete, and then the task is complete whichever it says. Absent
+        wherever nothing was recorded: every recurring completion,
+        ``outcome: "uncertain"``, and one that could not be read back.
         Missing task: ``{"status": "not_found", "error": "..."}``.
         Other failures: ``{"error": "...", "status": "error"}``.
 
@@ -1444,7 +1471,14 @@ async def ticktick_complete_task(task_id: str) -> str:
             )
 
         recurring = _is_recurring(task_obj)
-        client.task.complete(task_obj)
+        _, synced = send(client.task.complete, task_obj)
+
+        if not synced:
+            # Not recorded: the empty reply does not show whether it took, and a
+            # record of one that did not would hide the real one later.
+            return format_response(
+                {"outcome": "completed", "_verification_warnings": [NOT_READ_BACK]}
+            )
 
         refetched = client.get_by_id(task_id)
 
@@ -1570,7 +1604,13 @@ async def ticktick_move_task(task_id: str, new_project_id: str) -> str:
         except Exception as exc:
             logger.debug("Target project lookup failed: %s", exc)
 
-        moved = client.task.move(task_obj, new_project_id)
+        moved, synced = send(client.task.move, task_obj, new_project_id)
+        if not synced:
+            moved = {
+                **task_obj,
+                "projectId": new_project_id,
+                "_verification_warnings": [NOT_READ_BACK],
+            }
         return format_response(moved if isinstance(moved, dict) else {"result": moved})
 
     except Exception as exc:
@@ -1598,7 +1638,8 @@ async def ticktick_make_subtask(parent_task_id: str, child_task_id: str) -> str:
 
     Returns:
         On success: ``{"status": "success", "updated_parent_task": ...,
-        "api_response": ...}``.
+        "api_response": ...}``. ``updated_parent_task`` is absent when the
+        change was made but could not be read back.
         Missing child / parent: ``{"status": "not_found", "error": "..."}``.
         Cross-project: ``{"error": "...same project...",
         "child_project": "...", "parent_project": "..."}``.
@@ -1669,7 +1710,15 @@ async def ticktick_make_subtask(parent_task_id: str, child_task_id: str) -> str:
                 }
             )
 
-        api_response = client.task.make_subtask(child, parent_task_id)
+        api_response, synced = send(client.task.make_subtask, child, parent_task_id)
+        if not synced:
+            return format_response(
+                {
+                    "status": "success",
+                    "api_response": api_response,
+                    "_verification_warnings": [NOT_READ_BACK],
+                }
+            )
         updated_parent = client.get_by_id(parent_task_id)
 
         return format_response(

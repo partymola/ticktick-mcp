@@ -33,7 +33,7 @@ _DEFAULT_TTL_SECONDS = 15.0
 _FAIL_BACKOFF_SECONDS = 5.0
 
 # Module-level throttle state. One MCP server == one process, so process-wide
-# state is correct in production; tests reset it via reset_freshness_state().
+# state is correct in production.
 _last_sync_monotonic: Optional[float] = None
 _last_fail_monotonic: Optional[float] = None
 _last_error: Optional[str] = None
@@ -53,7 +53,7 @@ def _ttl_seconds() -> float:
 
 
 def reset_freshness_state() -> None:
-    """Clear the throttle timestamps. For test isolation only."""
+    """Make the next read sync, because local state is known to be behind."""
     global _last_sync_monotonic, _last_fail_monotonic
     _last_sync_monotonic = None
     _last_fail_monotonic = None
