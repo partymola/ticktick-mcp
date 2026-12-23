@@ -37,7 +37,7 @@ from ..helpers import (
     require_ticktick_client,
 )
 from ..mcp_instance import mcp
-from ..projects import PROJECT_UNVERIFIABLE, _fold, confirm_project_id
+from ..projects import _fold, confirmed_project
 
 logger = logging.getLogger(__name__)
 
@@ -593,42 +593,6 @@ def _build_property_filter(
     return property_filter, tz_info, _checked_sort_flag(filter_criteria)
 
 
-def _confirmed_project(client, value: Optional[str]) -> tuple[Optional[str], Optional[str]]:
-    """Resolve ``value`` and confirm the account has that project.
-
-    Returns ``(resolved, None)`` or ``(None, error_json)``, the error carrying
-    ``outcome: "project_list_unverifiable"`` when the list could not be read
-    and a plain refusal when it could and holds no such project.
-    """
-    if value is None:
-        return None, None
-
-    resolved, verdict = confirm_project_id(client, value)
-    if verdict is None:
-        return resolved, None
-
-    if verdict == PROJECT_UNVERIFIABLE:
-        return None, format_response(
-            {
-                "outcome": "project_list_unverifiable",
-                "status": "error",
-                "error": (
-                    "Could not read the project list, so this project reference "
-                    "could not be confirmed. Retry once the connection recovers."
-                ),
-            }
-        )
-
-    return None, format_response(
-        {
-            "status": "error",
-            "error": (
-                f"No project matches {value!r}. List them with ticktick_get_all(search='projects')."
-            ),
-        }
-    )
-
-
 def _tag_name(client, wanted: str) -> Optional[str]:
     """The ``name`` tasks carry for a tag given by its name or its label, from
     the tag list or, failing that, from an open task that carries it."""
@@ -652,7 +616,7 @@ def _tag_name(client, wanted: str) -> Optional[str]:
 def _confirmed_tag(client, value: Optional[str]) -> tuple[Optional[str], Optional[str]]:
     """Resolve ``value`` to a tag's stored name, or return an error reply.
 
-    Same shape and same two refusals as ``_confirmed_project``: a tag list
+    Same shape and same two refusals as ``confirmed_project``: a tag list
     that could not be refreshed is no evidence that a tag is missing.
     """
     if value is None:
@@ -806,10 +770,11 @@ async def ticktick_filter_tasks(filter_criteria: Any, detail: str = DETAIL_COMPA
         return format_response({"error": str(exc), "status": "error"})
 
     try:
-        resolved_project, refusal = _confirmed_project(client, property_filter.project_id)
-        if refusal is not None:
-            return refusal
-        property_filter.project_id = resolved_project
+        if property_filter.project_id is not None:
+            resolved_project, refusal = confirmed_project(client, property_filter.project_id)
+            if refusal is not None:
+                return refusal
+            property_filter.project_id = resolved_project
 
         resolved_tag, refusal = _confirmed_tag(client, property_filter.tag_label)
         if refusal is not None:

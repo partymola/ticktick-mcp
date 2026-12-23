@@ -288,6 +288,50 @@ def test_update_task_resolves_after_syncing():
     assert payload.get("projectId") == WORK, "the raw name was POSTed instead of the id"
 
 
+# --- an update names a project the account has, or sends nothing -------------
+
+
+def _update_with(client, project, **fields):
+    with patch(
+        "ticktick_mcp.tools.task_tools.TickTickClientSingleton.get_client", return_value=client
+    ):
+        return json.loads(
+            asyncio.run(update_task({"id": "t1", "projectId": project, "title": "New", **fields}))
+        )
+
+
+@pytest.mark.parametrize("project", ["Wrok", "999999999999999999999999", "", "  "])
+@pytest.mark.parametrize("stored", [{"id": "t1", "projectId": WORK, "title": "T"}, {}])
+def test_update_task_refuses_a_project_the_account_does_not_have(project, stored):
+    """TickTick answers an update it cannot route with an empty reply and
+    changes nothing."""
+    client = _client()
+    client.get_by_id.return_value = stored
+    with patch("ticktick_mcp.tools.task_tools._forget_completion") as forget:
+        result = _update_with(client, project, status=0)
+    assert result["status"] == "error"
+    assert repr(project) in result["error"]
+    client.task.update.assert_not_called()
+    forget.assert_not_called()
+
+
+def test_update_task_says_unverifiable_when_the_project_list_cannot_be_refreshed():
+    client = _client(projects=[])
+    client.get_by_id.return_value = {"id": "t1", "projectId": HOME, "title": "T"}
+    client.sync.side_effect = RuntimeError("network down")
+    result = _update_with(client, WORK)
+    assert result["outcome"] == "project_list_unverifiable"
+    client.task.update.assert_not_called()
+
+
+def test_a_tasks_own_project_needs_no_project_list():
+    """The stored task is evidence enough, whatever became of the list."""
+    client = _client(projects=[])
+    client.get_by_id.return_value = {"id": "t1", "projectId": WORK, "title": "T"}
+    client.task.update.side_effect = lambda body: body
+    assert _update_with(client, WORK)["title"] == "New"
+
+
 # --- the resolved id must actually be USED, not merely computed --------------
 
 
@@ -636,8 +680,13 @@ def test_a_name_already_in_state_costs_no_forced_sync():
             lambda: ticktick_filter_tasks({"project_id": WORK}),
             "_get_all_tasks_from_ticktick",
         ),
+        (
+            "task_tools",
+            lambda: update_task({"id": "t1", "projectId": WORK, "title": "T"}),
+            "verify_mutation",
+        ),
     ],
-    ids=["get_unprocessed", "mark_processed", "filter_tasks"],
+    ids=["get_unprocessed", "mark_processed", "filter_tasks", "update_task"],
 )
 def test_a_verdict_neither_site_recognises_refuses_rather_than_succeeding(module, call, unreached):
     """`confirm_project_id` returns a verdict token, so a third one is one edit
@@ -645,22 +694,22 @@ def test_a_verdict_neither_site_recognises_refuses_rather_than_succeeding(module
     recognise. The two consequences differ and both are bad: the completion
     tools would key a row on an unresolved value, and the filter would drop the
     project criterion and answer with tasks from every project."""
+    # The filter and update tools share the reader in `projects`.
+    reader = "tools.completion_tools" if module == "completion_tools" else "projects"
+    client = _client()
+    client.get_by_id.return_value = {}
     with (
         patch(
-            f"ticktick_mcp.tools.{module}.confirm_project_id",
+            f"ticktick_mcp.{reader}.confirm_project_id",
             return_value=(None, "a-verdict-from-the-future"),
         ),
-        patch(
-            "ticktick_mcp.tools.completion_tools.TickTickClientSingleton.get_client",
-            return_value=_client(),
-        ),
-        patch(
-            "ticktick_mcp.tools.filter_tools.TickTickClientSingleton.get_client",
-            return_value=_client(),
-        ),
+        # One class behind every module's name for it, so one patch covers all.
+        patch("ticktick_mcp.client.TickTickClientSingleton.get_client", return_value=client),
         patch("ticktick_mcp.tools.completion_tools.init_db"),
         patch(f"ticktick_mcp.tools.{module}.{unreached}") as never,
     ):
         result = json.loads(asyncio.run(call()))
     assert isinstance(result, dict) and result.get("status") == "error", result
+    assert "No project matches" in result["error"]
     never.assert_not_called()
+    client.task.update.assert_not_called()

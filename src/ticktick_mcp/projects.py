@@ -12,7 +12,7 @@ import unicodedata
 from typing import Literal, Optional
 
 from .freshness import ensure_fresh
-from .helpers import ToolLogicError
+from .helpers import ToolLogicError, format_response
 
 # Verdicts rather than messages: the confirming tools give different reasons.
 ProjectVerdict = Literal["unverifiable", "missing"]
@@ -131,7 +131,7 @@ def confirm_project_id(
     tools is a database key nothing can repair.
 
     Most tools do not need this: they pass an unresolved value on and it fails
-    downstream. The two that do are the ones where nothing downstream would
+    downstream. The ones that do are those where nothing downstream would
     reject it, so it would otherwise read as a real answer.
 
     ``ToolLogicError`` from either resolve propagates to the caller, because a
@@ -155,3 +155,36 @@ def confirm_project_id(
     if not refreshed or not isinstance(getattr(client, "state", None), dict):
         return None, PROJECT_UNVERIFIABLE
     return None, PROJECT_MISSING
+
+
+def confirmed_project(client, value: Optional[str]) -> tuple[Optional[str], Optional[str]]:
+    """Resolve ``value`` and confirm the account has that project.
+
+    Returns ``(resolved, None)`` or ``(None, error_json)``, the error carrying
+    ``outcome: "project_list_unverifiable"`` when the list could not be read
+    and a plain refusal when it could and holds no such project.
+    """
+    resolved, verdict = confirm_project_id(client, value)
+    if verdict is None:
+        return resolved, None
+
+    if verdict == PROJECT_UNVERIFIABLE:
+        return None, format_response(
+            {
+                "outcome": "project_list_unverifiable",
+                "status": "error",
+                "error": (
+                    "Could not read the project list, so this project reference "
+                    "could not be confirmed. Retry once the connection recovers."
+                ),
+            }
+        )
+
+    return None, format_response(
+        {
+            "status": "error",
+            "error": (
+                f"No project matches {value!r}. List them with ticktick_get_all(search='projects')."
+            ),
+        }
+    )

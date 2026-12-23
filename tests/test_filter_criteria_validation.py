@@ -556,7 +556,7 @@ class TestTheProjectReference:
         assert not any(forced(call) for call in fresh.call_args_list)
 
     def test_ambiguity_appearing_only_after_the_forced_refresh_is_an_error(self):
-        """`_confirmed_project` resolves twice, and the second call can raise
+        """`confirm_project_id` resolves twice, and the second call can raise
         for the first time. `ToolLogicError` is deliberately not a
         `ValueError`, so a handler listing only `ValueError` would let it
         escape as an unhandled exception."""

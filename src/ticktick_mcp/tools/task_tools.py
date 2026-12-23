@@ -46,6 +46,7 @@ from ..helpers import (
     require_ticktick_client,
 )
 from ..mcp_instance import mcp
+from ..projects import confirmed_project
 from ..projects import resolve_project_id as _resolve_project_id
 from ..verification import verify_mutation
 
@@ -823,7 +824,8 @@ async def update_task(task_object: TaskObject) -> str:
             ``dueDate`` is set you must also set ``expectedDayOfWeek``.
             Names may be camelCase or snake_case (``dueDate`` or
             ``due_date``). A name that is not a task field is an error, and
-            nothing is changed.
+            nothing is changed. ``projectId`` takes a project's ID or name;
+            one the account does not have is an error too.
 
     Returns:
         JSON object containing the updated task.
@@ -832,7 +834,10 @@ async def update_task(task_object: TaskObject) -> str:
         confirmed, and when ``status: 0`` was set but the local completion
         record could not be cleared. That last one says nothing about whether
         the update itself landed.
-        On failure: ``{"error": "...", "status": "error"}``.
+        On failure: ``{"error": "...", "status": "error"}``. With
+        ``outcome: "project_list_unverifiable"`` the project list could not
+        be refreshed to confirm ``projectId``, so retry rather than
+        concluding the project is gone.
 
     Limitations:
         - A fetched task may be sent back whole. The fields this tool cannot
@@ -906,14 +911,18 @@ async def update_task(task_object: TaskObject) -> str:
         # update built on a stale snapshot can re-POST stale fields.
         fresh = ensure_fresh(client, force=True)
 
-        if task_object.projectId:
-            task_object.projectId = _resolve_project_id(client, task_object.projectId)
-
         existing = client.get_by_id(task_object.id)
         if not isinstance(existing, dict):
             return format_response(
                 {"error": f"Task not found: {task_object.id}", "status": "error"}
             )
+
+        # The task's own project needs no confirming. Any other must be one the
+        # account has: TickTick answers an update it cannot route with "".
+        if task_object.projectId not in (None, existing.get("projectId")):
+            task_object.projectId, refusal = confirmed_project(client, task_object.projectId)
+            if refusal is not None:
+                return refusal
 
         extra = task_object.model_extra or {}
         unknown = extra.keys() - _READ_ONLY_FIELDS - _BOOKKEEPING_FIELDS - existing.keys()

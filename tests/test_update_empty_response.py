@@ -20,7 +20,9 @@ def run(coro):
 
 @pytest.fixture
 def mock_client():
-    return MagicMock()
+    client = MagicMock()
+    client.state = {"projects": [{"id": "p1", "name": "One"}, {"id": "p2", "name": "Two"}]}
+    return client
 
 
 class TestUpdateEmptyResponse:
