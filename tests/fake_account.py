@@ -32,7 +32,9 @@ class FakeAccount:
         #: Raised in answer to a write, which changes nothing.
         self.write_error: Exception | None = None
         #: ``id2error`` in answer to a batch write. The ids in it are not changed.
-        self.item_errors: dict = {}
+        self.item_errors: dict | list = {}
+        #: Ids a delete leaves alone without naming them in ``id2error``.
+        self.left_alone: tuple = ()
         #: Every sync after the first write fails.
         self.lost_after_write = False
         #: The open API answers an update with nothing.
@@ -85,10 +87,10 @@ class FakeAccount:
                     moved = {"projectId": item["toProjectId"]} if "toProjectId" in item else {}
                     parent = {"parentId": item["parentId"]} if "parentId" in item else {}
                     self.server[item["taskId"]].update(moved | parent)
-        return {"id2etag": {}, "id2error": dict(self.item_errors)}
+        return {"id2etag": {}, "id2error": copy.copy(self.item_errors)}
 
     def _delete(self, task_id):
-        if task_id in self.item_errors:
+        if task_id in self.item_errors or task_id in self.left_alone:
             return
         self.server.pop(task_id, None)
         for child in [t["id"] for t in self.server.values() if t.get("parentId") == task_id]:

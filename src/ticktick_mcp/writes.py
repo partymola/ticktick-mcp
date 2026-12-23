@@ -39,14 +39,17 @@ def send(
     still holds the task as it was before the write.
 
     Raises :class:`WriteFailed` when the request itself failed. ``check`` is
-    how the caller finds out whether it landed all the same.
+    how the caller finds out whether it landed all the same. Raises
+    ``WriteItemsFailed`` when TickTick refused some of a batch.
     """
     try:
         return write(*args), True
     except WriteLanded as landed:
         reset_freshness_state()
         return landed.response, False
-    except WriteItemsFailed:
+    except WriteItemsFailed as failure:
+        if failure.refresh_error is not None:
+            reset_freshness_state()
         raise
     except Exception as exc:
         # ticktick-py checks its arguments before sending anything. Some of
@@ -57,6 +60,21 @@ def send(
             raise
         logger.error("Write failed: %s", exc, exc_info=True)
         raise _failure(exc, check) from exc
+
+
+def refused_item(failure: WriteItemsFailed, task_id: str) -> dict:
+    """The reply for a batch of one task that TickTick answered with errors."""
+    named = task_id in failure.failed_ids
+    message = f"TickTick refused this: {failure.errors}."
+    if not named:
+        message += " Read the task with ticktick_get_by_id before trying again."
+    return {
+        "outcome": "refused" if named else "unknown",
+        "status": "error",
+        "error": message,
+        "failed_ids": failure.failed_ids,
+        "errors": failure.errors,
+    }
 
 
 def _failure(exc: Exception, check: str) -> WriteFailed:

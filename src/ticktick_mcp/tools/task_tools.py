@@ -27,6 +27,7 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from pydantic import BaseModel, ConfigDict, field_serializer, model_validator
 from pydantic.alias_generators import to_snake
+from ticktick.exceptions import WriteItemsFailed
 from ticktick.helpers.time_methods import convert_date_to_tick_tick_format
 from tzlocal import get_localzone
 
@@ -49,7 +50,7 @@ from ..mcp_instance import mcp
 from ..projects import confirmed_project, is_known_project_id
 from ..projects import resolve_project_id as _resolve_project_id
 from ..verification import verify_mutation
-from ..writes import NOT_READ_BACK, WriteFailed, send
+from ..writes import NOT_READ_BACK, WriteFailed, refused_item, send
 
 logger = logging.getLogger(__name__)
 
@@ -1218,6 +1219,46 @@ async def update_task(task_object: TaskObject) -> str:
 # --- delete_tasks ---
 
 
+def _settle_delete(client, ids, listed, failure) -> tuple[list, list, list]:
+    """Sort ``ids`` into deleted, not deleted and unknown after a delete that
+    TickTick refused in part. ``listed`` holds those in local state before it.
+
+    An id the reply names was refused. If it names nothing but ``ids``, the
+    rest were deleted. Otherwise only looking can tell, which takes a good
+    sync and a task that was there to be missed.
+    """
+    refused = set(failure.failed_ids)
+    all_named = refused and refused <= set(ids)
+    synced = failure.refresh_error is None
+    still_there = {t.get("id") for t in client.state["tasks"]} if synced else set()
+
+    gone, failed, unknown = [], [], []
+    for i in ids:
+        if i in refused or i in still_there:
+            failed.append(i)
+        elif all_named or (synced and i in listed):
+            gone.append(i)
+        else:
+            unknown.append(i)
+    return gone, failed, unknown
+
+
+def _how_to_check_deleted(ids, listed) -> str:
+    """How to find out whether ``ids`` were deleted. Reading one back tells
+    only if it was in the task list before: a completed task never is."""
+    seen = ", ".join(i for i in ids if i in listed)
+    unseen = ", ".join(i for i in ids if i not in listed)
+    advice = []
+    if seen:
+        advice.append(f"Read {seen} with ticktick_get_by_id (an empty answer means it was deleted)")
+    if unseen:
+        advice.append(
+            f"Reading {unseen} back shows nothing, because it was not among your open tasks, "
+            "so look for it in the TickTick app"
+        )
+    return ". ".join(advice)
+
+
 @mcp.tool(structured_output=False)
 @require_ticktick_client
 async def ticktick_delete_tasks(
@@ -1245,6 +1286,10 @@ async def ticktick_delete_tasks(
         returned as ``status="not_found"`` with ``missing_ids`` /
         ``invalid_ids`` arrays. Partial success surfaces ``warnings``.
         Empty input: ``{"status": "error", "message": "No task IDs..."}``.
+        If TickTick refused some of the tasks, ``status`` is ``partial``, or
+        ``error`` when none went. ``tasks_deleted_ids`` holds only those
+        deleted, ``failed_ids`` those that were not, ``errors`` TickTick's
+        reasons, and ``unknown_ids`` those it gave no answer for.
         On failure: ``{"error": "...", "status": "error"}``, with
         ``outcome`` ``not_sent`` (safe to try again), ``refused`` (nothing
         changed) or ``unknown`` (they may be deleted, so check first).
@@ -1315,29 +1360,54 @@ async def ticktick_delete_tasks(
             return format_response(response)
 
         # Read before the delete, whose own sync drops them from local state.
+        beneath = {tid: _descendants(client, tid) for tid in deleted_ids}
         subtasks: dict[str, dict] = {}
-        for tid in deleted_ids:
-            for sub in _descendants(client, tid):
-                if sub not in deleted_ids:
-                    title = _lookup(client, sub).get("title")
-                    subtasks[sub] = {"id": sub, "title": title} if title else {"id": sub}
+        for sub in sum(beneath.values(), []):
+            if sub not in deleted_ids:
+                title = _lookup(client, sub).get("title")
+                subtasks[sub] = {"id": sub, "title": title} if title else {"id": sub}
+        listed = {i for i in [*deleted_ids, *subtasks] if _lookup(client, i)}
 
         payload = tasks_to_delete[0] if input_was_string else tasks_to_delete
-        api_response, synced = send(
-            client.task.delete,
-            payload,
-            check="Read each task with ticktick_get_by_id (an empty answer means it was deleted)",
-        )
-
-        result: dict[str, Any] = {
-            "status": "success",
-            "deleted_count": len(deleted_ids),
-            "tasks_deleted_ids": deleted_ids,
-            "api_response": api_response,
-        }
+        result: dict[str, Any]
+        try:
+            api_response, synced = send(
+                client.task.delete,
+                payload,
+                check=_how_to_check_deleted(deleted_ids, listed),
+            )
+            warning_parts = [] if synced else [NOT_READ_BACK]
+            result = {
+                "status": "success",
+                "deleted_count": len(deleted_ids),
+                "tasks_deleted_ids": deleted_ids,
+                "api_response": api_response,
+            }
+        except WriteItemsFailed as exc:
+            gone, failed, unknown = _settle_delete(client, [*deleted_ids, *subtasks], listed, exc)
+            unknown = [i for i in unknown if i in deleted_ids]
+            deleted_ids = [i for i in deleted_ids if i in gone]
+            went_with = {sub for tid in deleted_ids for sub in beneath[tid]} & set(gone)
+            subtasks = {sub: entry for sub, entry in subtasks.items() if sub in went_with}
+            result = {
+                "status": "partial" if deleted_ids else "error",
+                "deleted_count": len(deleted_ids),
+                "tasks_deleted_ids": deleted_ids,
+                "failed_ids": failed,
+                "errors": exc.errors,
+                "error": f"TickTick refused part of this: {exc.errors}.",
+            }
+            if unknown:
+                result["unknown_ids"] = unknown
+                result["error"] += (
+                    " It did not say what became of the tasks in unknown_ids. "
+                    f"{_how_to_check_deleted(unknown, listed)} before trying again."
+                )
+            warning_parts = []
+            if exc.refresh_error is not None:
+                warning_parts.append("Your tasks could not be read back afterwards")
         if subtasks:
             result["subtasks_deleted"] = list(subtasks.values())
-        warning_parts = [] if synced else [NOT_READ_BACK]
         if missing_ids:
             warning_parts.append(f"Missing IDs not deleted: {', '.join(missing_ids)}")
         if invalid_ids:
@@ -1655,6 +1725,8 @@ async def ticktick_move_task(task_id: str, new_project_id: str) -> str:
 
     except WriteFailed as exc:
         return format_response(exc.reply)
+    except WriteItemsFailed as exc:
+        return format_response(refused_item(exc, task_id))
     except Exception as exc:
         logger.error("ticktick_move_task failed: %s", exc, exc_info=True)
         return format_response(
@@ -1778,6 +1850,8 @@ async def ticktick_make_subtask(parent_task_id: str, child_task_id: str) -> str:
 
     except WriteFailed as exc:
         return format_response(exc.reply)
+    except WriteItemsFailed as exc:
+        return format_response(refused_item(exc, child_task_id))
     except Exception as exc:
         logger.error("ticktick_make_subtask failed: %s", exc, exc_info=True)
         return format_response({"error": str(exc), "status": "error"})
