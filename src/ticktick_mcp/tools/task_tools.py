@@ -563,6 +563,41 @@ def _forget_completion(task_id: str) -> bool:
         return False
 
 
+def _instant(value: Any, zone: Any) -> Optional[datetime.datetime]:
+    """A date string as a moment in UTC, one without an offset read in ``zone``.
+
+    In UTC because Python calls two equal moments different when either falls
+    in the hour a clock change repeats or skips.
+    """
+    try:
+        parsed = datetime.datetime.fromisoformat(value)
+        aware = parsed if parsed.tzinfo else parsed.replace(tzinfo=ZoneInfo(zone))
+        return aware.astimezone(datetime.timezone.utc)
+    except (TypeError, ValueError, OverflowError, ZoneInfoNotFoundError):
+        return None
+
+
+def _shows(task: dict, field: str, asked: Any) -> bool:
+    """True if ``task``, as read back, holds what the caller asked for."""
+    held = task.get(field)
+    if field == "reminders" and not asked:
+        return True  # null asks for nothing, and _clear_reminders judges []
+    if not asked or not held:
+        return not asked and not held
+    if field in ("startDate", "dueDate"):
+        moment = _instant(asked, task.get("timeZone"))
+        return moment is not None and moment == _instant(held, task.get("timeZone"))
+    if field == "reminders":
+        return {_normalise_reminder(r) for r in asked} == {_normalise_reminder(r) for r in held}
+    if field == "tags":  # stored in lowercase
+        return {t.casefold() for t in asked} == {t.casefold() for t in held}
+    if field == "items":  # stored with fields of their own
+        return len(asked) == len(held) and all(
+            entry.items() <= kept.items() for entry, kept in zip(asked, held)
+        )
+    return held == asked
+
+
 def _clear_reminders(client, explicit: dict, landed: dict) -> tuple[dict, list[str]]:
     """Remove reminders the open API kept when the caller emptied them.
 
@@ -845,6 +880,12 @@ async def update_task(task_object: TaskObject) -> str:
         confirmed, and when ``status: 0`` was set but the local completion
         record could not be cleared. That last one says nothing about whether
         the update itself landed.
+        ``outcome`` is added when TickTick answered with nothing and the
+        task was read back instead. ``updated``: it holds every value sent.
+        ``no_op``: it did not change, so the update did not apply.
+        ``unconfirmed``: some values sent are not in it, and
+        ``_verification_warnings`` names each; look at the task before
+        sending them again.
         On failure: ``{"error": "...", "status": "error"}``. With
         ``outcome: "project_list_unverifiable"`` the project list could not
         be refreshed to confirm ``projectId``, so retry rather than
@@ -866,8 +907,9 @@ async def update_task(task_object: TaskObject) -> str:
           confirmed. ``reminders: null`` leaves them alone. A non-empty list
           replaces them; each entry is a trigger string such as
           ``"TRIGGER:-PT30M"``, or an object with one under ``trigger``. An
-          entry without a trigger is an error. Sending ``dueDate`` and ``startDate`` as ``null``
-          removes the date, and its reminders with it.
+          entry without a trigger is an error. Sending ``dueDate`` and
+          ``startDate`` as ``null`` removes the date, and its reminders with
+          it.
 
     Agent Usage Guide:
         - To reschedule a task, send a single update with the new
@@ -1069,29 +1111,35 @@ async def update_task(task_object: TaskObject) -> str:
         # to do, instead of returning {"result": ""} that reads as success.
         if not isinstance(updated, dict) or not updated:
             recheck = client.get_by_id(task_object.id)
-            # Compare only robust exact fields (skip content/dates, whose
-            # server-side normalisation would cause false negatives).
-            sent = {k: v for k, v in explicit.items() if k in {"status", "priority", "title"}}
-            applied = (
-                isinstance(recheck, dict)
-                and bool(recheck)
-                and all(recheck.get(k) == v for k, v in sent.items())
-            )
-            if applied:
-                recheck, clear_warning = _clear_reminders(client, explicit, recheck)
+            if not isinstance(recheck, dict):
+                recheck = {}
+            asked = {k: v for k, v in explicit.items() if k in UPDATABLE_FIELDS - {"id"}}
+            unseen = [k for k, v in asked.items() if not (recheck and _shows(recheck, k, v))]
+            unchanged = all(recheck.get(k) == existing.get(k) for k in asked)
+
+            if recheck and unchanged and unseen:
                 result = dict(recheck)
-                result["outcome"] = "updated"
-                warnings += clear_warning
-                if warnings:
-                    result["_verification_warnings"] = warnings
-                return format_response(result)
-            result = dict(recheck) if isinstance(recheck, dict) and recheck else {}
-            result["outcome"] = "no_op"
-            result["error"] = (
-                "the update returned an empty response and a re-read shows it "
-                "did not apply. Re-read with ticktick_get_by_id to confirm the "
-                "current state before retrying."
-            )
+                result["outcome"] = "no_op"
+                result["error"] = (
+                    "the update returned an empty response and a re-read shows it "
+                    "did not apply. Re-read with ticktick_get_by_id to confirm the "
+                    "current state before retrying."
+                )
+            else:
+                if recheck:
+                    recheck, clear_warning = _clear_reminders(client, explicit, recheck)
+                    warnings += clear_warning
+                result = dict(recheck)
+                result["outcome"] = "updated" if recheck and not unseen else "unconfirmed"
+                warnings += [
+                    f"{key}: the update returned an empty response, and "
+                    + (
+                        "the task read back does not show the value sent"
+                        if recheck
+                        else "the task could not be read back"
+                    )
+                    for key in unseen
+                ]
             if warnings:
                 result["_verification_warnings"] = warnings
             return format_response(result)

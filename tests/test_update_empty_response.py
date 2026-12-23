@@ -80,6 +80,174 @@ class TestUpdateEmptyResponse:
         assert parsed["priority"] == 5
 
 
+BEFORE = {
+    "id": "t1",
+    "projectId": "p1",
+    "title": "Task",
+    "content": "old",
+    "desc": "old",
+    "status": 0,
+    "priority": 1,
+    "timeZone": "Europe/London",
+    "startDate": "2026-06-15T19:45:00.000+0000",
+    "dueDate": "2026-06-15T19:45:00.000+0000",
+    "isAllDay": False,
+    "repeatFlag": "RRULE:FREQ=WEEKLY",
+    "sortOrder": 1,
+    "reminders": [{"id": "r1", "trigger": "TRIGGER:PT0S"}],
+    "tags": ["home"],
+    "items": [{"id": "i1", "title": "step", "status": 0, "sortOrder": 0}],
+}
+MONDAY = {"dueDate": "2026-06-22T20:45:00+01:00", "expectedDayOfWeek": "Monday"}
+
+
+class TestWhatAnEmptyResponseMayClaim:
+    """``updated`` needs the re-read to show every field asked for, whatever
+    field it is. A re-read that shows no change is ``no_op``, and one that
+    settles neither is ``unconfirmed`` and names what it could not see."""
+
+    def _update(self, client, before, after, **fields):
+        client.get_by_id = MagicMock(side_effect=[before, *[after] * 3])
+        client.task.update = MagicMock(return_value="")
+        with patch(
+            "ticktick_mcp.tools.task_tools.TickTickClientSingleton.get_client",
+            return_value=client,
+        ):
+            return json.loads(run(update_task({"id": "t1", **fields})))
+
+    CHANGES = [
+        ({"title": "New"}, {"title": "New"}),
+        ({"content": "New"}, {"content": "New"}),
+        ({"content": ""}, {"content": None}),
+        ({"desc": "New"}, {"desc": "New"}),
+        ({"priority": 5}, {"priority": 5}),
+        ({"priority": 0}, {"priority": 0}),
+        ({"projectId": "p2"}, {"projectId": "p2"}),
+        ({"sortOrder": 9}, {"sortOrder": 9}),
+        ({"timeZone": "Asia/Tokyo"}, {"timeZone": "Asia/Tokyo"}),
+        (MONDAY, {"dueDate": "2026-06-22T19:45:00.000+0000"}),
+        ({**MONDAY, "dueDate": "2026-06-22T20:45:00"}, {"dueDate": "2026-06-22T19:45:00.000+0000"}),
+        ({"startDate": "2026-06-22T19:45:00Z"}, {"startDate": "2026-06-22T19:45:00.000+0000"}),
+        ({"dueDate": None}, {"dueDate": None}),
+        ({"isAllDay": True}, {"isAllDay": True}),
+        ({"allDay": True}, {"isAllDay": True}),
+        ({"repeatFlag": "RRULE:FREQ=DAILY"}, {"repeatFlag": "RRULE:FREQ=DAILY"}),
+        ({"repeat": "RRULE:FREQ=DAILY"}, {"repeatFlag": "RRULE:FREQ=DAILY"}),
+        (
+            {"reminders": ["TRIGGER:-PT5M"]},
+            {"reminders": [{"id": "r", "trigger": "TRIGGER:-PT5M"}]},
+        ),
+        ({"tags": ["Work", "home"]}, {"tags": ["home", "work"]}),
+        (
+            {"items": [{"title": "step", "status": 1}]},
+            {"items": [{"id": "i1", "title": "step", "status": 1, "sortOrder": 0}]},
+        ),
+    ]
+
+    @pytest.mark.parametrize("asked, landed", CHANGES)
+    def test_a_change_the_re_read_shows_is_updated(self, mock_client, asked, landed):
+        result = self._update(mock_client, BEFORE, {**BEFORE, **landed}, **asked)
+        assert result["outcome"] == "updated"
+        assert "_verification_warnings" not in result
+
+    @pytest.mark.parametrize("asked, landed", CHANGES)
+    def test_a_change_the_re_read_does_not_show_is_a_no_op(self, mock_client, asked, landed):
+        result = self._update(mock_client, BEFORE, dict(BEFORE), **asked)
+        assert result["outcome"] == "no_op"
+        assert "did not apply" in result["error"]
+
+    @pytest.mark.parametrize(
+        "asked, landed",
+        [
+            ({"content": "New"}, {"content": "New, as the server rewrote it"}),
+            (MONDAY, {"dueDate": "2026-06-22T00:00:00.000+0000"}),
+            (MONDAY, {"dueDate": None}),
+            ({"startDate": "whenever"}, {"startDate": "2026-06-22T00:00:00.000+0000"}),
+            ({"startDate": "0001-01-01T00:00:00+14:00"}, {"startDate": "0001-01-01T00:00:00Z"}),
+            ({"reminders": ["TRIGGER:-PT5M"]}, {"reminders": []}),
+            ({"tags": ["work", "home"]}, {"tags": ["work"]}),
+            ({"items": [{"title": "a"}, {"title": "b"}]}, {"items": [{"title": "a"}]}),
+            (
+                {"items": [{"title": "a"}, {"title": "b"}]},
+                {"items": [{"title": "a"}, {"title": "c"}]},
+            ),
+            ({"startDate": "whenever"}, {"startDate": "some day"}),
+        ],
+    )
+    def test_a_field_that_changed_to_something_else_is_named(self, mock_client, asked, landed):
+        """The server rewrites some values, so this is no failure either."""
+        (field,) = landed
+        result = self._update(mock_client, BEFORE, {**BEFORE, **landed}, **asked)
+        assert result["outcome"] == "unconfirmed"
+        assert [w.split(":")[0] for w in result["_verification_warnings"]] == [field]
+        assert "error" not in result
+
+    def test_a_half_landed_update_names_only_the_half_that_did_not(self, mock_client):
+        after = {**BEFORE, "title": "New"}
+        result = self._update(mock_client, BEFORE, after, title="New", **MONDAY)
+        assert result["outcome"] == "unconfirmed"
+        assert [w.split(":")[0] for w in result["_verification_warnings"]] == ["dueDate"]
+
+    def test_a_task_that_left_the_list_is_not_said_to_be_unchanged(self, mock_client):
+        """Completing a task takes it out of the list that is read back."""
+        result = self._update(mock_client, BEFORE, {}, status=2, reminders=[])
+        assert result["outcome"] == "unconfirmed"
+        named = {w.split(":")[0] for w in result["_verification_warnings"]}
+        assert named == {"status", "reminders"}
+        assert "reminders" not in result
+
+    @pytest.mark.parametrize("unread", [{}, None])
+    def test_a_task_nobody_can_read_is_not_said_to_be_unchanged(self, mock_client, unread):
+        """A completed task is never in the list, whether or not this landed."""
+        result = self._update(mock_client, {}, unread, projectId="p1", title="New")
+        assert result["outcome"] == "unconfirmed"
+        assert "error" not in result
+        named = {w.split(":")[0] for w in result["_verification_warnings"]}
+        assert named == {"projectId", "title"}
+
+    def test_a_completion_that_left_the_list_is_not_said_to_have_failed(self, mock_client):
+        """A stored task need not carry a status, so before and after look alike."""
+        before = {k: v for k, v in BEFORE.items() if k != "status"}
+        assert self._update(mock_client, before, {}, status=2)["outcome"] == "unconfirmed"
+
+    def test_an_update_naming_nothing_claims_nothing_of_an_unread_task(self, mock_client):
+        assert self._update(mock_client, BEFORE, {})["outcome"] == "unconfirmed"
+
+    @pytest.mark.parametrize(
+        "local, stored",
+        [
+            ("2026-10-25T01:30:00", "2026-10-25T00:30:00.000+0000"),
+            ("2026-03-29T01:30:00", "2026-03-29T01:30:00.000+0000"),
+        ],
+    )
+    def test_a_time_the_clocks_change_over_is_the_moment_it_stands_for(
+        self, mock_client, local, stored
+    ):
+        after = {**BEFORE, "startDate": stored}
+        assert self._update(mock_client, BEFORE, after, startDate=local)["outcome"] == "updated"
+
+    @pytest.mark.parametrize("zone", [None, "Not/AZone"])
+    def test_a_local_time_with_no_zone_to_read_it_in_is_unconfirmed(self, mock_client, zone):
+        after = {**BEFORE, "timeZone": zone, "startDate": "2026-06-22T19:45:00.000+0000"}
+        result = self._update(mock_client, BEFORE, after, startDate="2026-06-22T19:45:00")
+        assert result["outcome"] == "unconfirmed"
+
+    def test_a_null_for_reminders_asks_for_nothing(self, mock_client):
+        after = {**BEFORE, "title": "New"}
+        result = self._update(mock_client, BEFORE, after, title="New", reminders=None)
+        assert result["outcome"] == "updated"
+
+    def test_a_reminder_clear_still_runs_beside_an_unconfirmed_field(self, mock_client):
+        after = {**BEFORE, "startDate": "2026-07-01T00:00:00.000+0000"}
+        result = self._update(
+            mock_client, BEFORE, after, startDate="2026-06-30T20:00:00Z", reminders=[]
+        )
+        mock_client.http_post.assert_called_once()
+        assert result["outcome"] == "unconfirmed"
+        named = {w.split(":")[0] for w in result["_verification_warnings"]}
+        assert named == {"startDate", "reminders"}
+
+
 class TestEmptyPreReadNeedsProjectId:
     """An id not in local sync state (get_by_id -> {}) with no projectId is a
     dead end: the projectId-less POST always no-ops. Catch it before POSTing

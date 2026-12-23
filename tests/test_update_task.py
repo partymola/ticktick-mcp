@@ -486,7 +486,7 @@ class TestUpdateTaskReminderWarnings:
         from somewhere else, and removing it would destroy what they never named."""
         mock_client.task.update = MagicMock(return_value="")
 
-        result = self._update(mock_client, CLEARED, REMINDED, content="New")
+        result = self._update(mock_client, CLEARED, {**REMINDED, "content": "New"}, content="New")
 
         mock_client.http_post.assert_not_called()
         assert result["outcome"] == "updated"
