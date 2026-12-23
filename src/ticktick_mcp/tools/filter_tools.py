@@ -439,6 +439,23 @@ def _checked_tz(value: Any) -> Optional[ZoneInfo]:
     )
 
 
+def _account_zone(client) -> Optional[ZoneInfo]:
+    """The zone set on the TickTick account, or ``None`` if it cannot be read."""
+    try:
+        return _checked_tz(getattr(client, "time_zone", None))
+    except ValueError:
+        return None
+
+
+def _as_written(value: Any) -> Any:
+    """A bound without its offset, so it keeps the day it names. ``PeriodFilter``
+    would convert it to the host's clock, which can be the day before or after."""
+    try:
+        return datetime.datetime.fromisoformat(value).replace(tzinfo=None)
+    except (TypeError, ValueError):
+        return value
+
+
 def _checked_text(criteria: dict, key: str) -> Optional[str]:
     """Return a non-empty, trimmed string criterion, or ``None`` if unset.
 
@@ -503,10 +520,12 @@ def _reject_unparsed_dates(
 
 def _build_property_filter(
     filter_criteria: Any,
+    account_zone: Optional[ZoneInfo] = None,
 ) -> tuple[PropertyFilter, Optional[ZoneInfo], bool]:
     """Translate the agent-facing dict into our internal filter objects.
 
-    Returns ``(property_filter, tz_info, sort_by_priority)``.
+    Returns ``(property_filter, tz_info, sort_by_priority)``, where
+    ``tz_info`` is ``account_zone`` when the criteria name none.
 
     Raises ``ValueError`` on malformed input.
 
@@ -537,16 +556,16 @@ def _build_property_filter(
     if not isinstance(status, str) or status not in _VALID_STATUSES:
         raise ValueError(f"Invalid status {status!r}. Must be 'uncompleted' or 'completed'.")
 
-    tz_info: Optional[ZoneInfo] = _checked_tz(filter_criteria.get("tz"))
+    tz_info: Optional[ZoneInfo] = _checked_tz(filter_criteria.get("tz")) or account_zone
 
     due_filter = PeriodFilter(
-        start_date=filter_criteria.get("due_start_date"),
-        end_date=filter_criteria.get("due_end_date"),
+        start_date=_as_written(filter_criteria.get("due_start_date")),
+        end_date=_as_written(filter_criteria.get("due_end_date")),
         tz=tz_info,
     )
     completion_filter = PeriodFilter(
-        start_date=filter_criteria.get("completion_start_date"),
-        end_date=filter_criteria.get("completion_end_date"),
+        start_date=_as_written(filter_criteria.get("completion_start_date")),
+        end_date=_as_written(filter_criteria.get("completion_end_date")),
         tz=tz_info,
     )
 
@@ -647,13 +666,14 @@ async def ticktick_filter_tasks(filter_criteria: Any, detail: str = DETAIL_COMPA
               A value that cannot be read as a date is an error, so a
               window is never silently dropped, and a window that ends
               before it begins is an error too. Bounds apply at day
-              granularity, so any time part is ignored rather than
-              validated.
+              granularity, so any time part or offset is ignored rather
+              than validated or converted.
             * ``completion_start_date`` / ``completion_end_date`` (str):
               ISO date or datetime strings; only used when
               ``status='completed'``. Same date rules as above.
-            * ``tz`` (str): Default IANA timezone applied to date filters,
-              e.g. ``"Europe/London"``. A name that does not resolve is an
+            * ``tz`` (str): IANA timezone whose days the date filters mean,
+              e.g. ``"Europe/London"``. Defaults to the zone set on the
+              TickTick account. A name that does not resolve is an
               error rather than being ignored, so results are never
               labelled with a zone that was not applied.
             * ``sort_by_priority`` (bool): Sort by descending priority.
@@ -706,15 +726,17 @@ async def ticktick_filter_tasks(filter_criteria: Any, detail: str = DETAIL_COMPA
                 "sort_by_priority": true
             }``
     """
+    client = TickTickClientSingleton.get_client()
+
     try:
         detail = normalise_detail(detail)
-        property_filter, tz_info, sort_by_priority = _build_property_filter(filter_criteria)
+        property_filter, tz_info, sort_by_priority = _build_property_filter(
+            filter_criteria, _account_zone(client)
+        )
     except ValueError as exc:
         return format_response({"error": str(exc), "status": "error"})
 
     try:
-        client = TickTickClientSingleton.get_client()
-
         resolved_project, refusal = _confirmed_project(client, property_filter.project_id)
         if refusal is not None:
             return refusal

@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- `ticktick_filter_tasks` reads date windows in your TickTick account's time zone when you give no `tz`. It used the zone of the machine running the server. In a container set to UTC, an all-day task could match the day before. A bound written with an offset, such as `2026-06-15T00:00:00+01:00`, now also keeps the day you wrote.
+
 ### Security
 
 - A failed TickTick authorisation no longer shows your client secret or the one-time code. Both appeared in the error text, the tool reply and the log. **If you have shared such an error or a log holding one, reset the client secret at developer.ticktick.com.**
