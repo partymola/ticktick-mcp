@@ -10,6 +10,7 @@ but each failed attempt costs seconds, so back-to-back tool calls should
 not all re-attempt authentication.
 """
 
+import functools
 import json
 import logging
 import os
@@ -18,7 +19,7 @@ import time
 from typing import Optional
 
 from ticktick.api import TickTickClient
-from ticktick.oauth2 import OAuth2
+from ticktick.oauth2 import OAuth2, requests_retry_session
 
 from .config import (
     CLIENT_ID,
@@ -86,6 +87,24 @@ def _augmented_check_status_code(response, error_message):
         if status is not None:
             raise TickTickHTTPError(f"{error_message} (HTTP {status})", status=status)
         raise TickTickHTTPError(error_message)
+
+
+_CONNECT_AND_READ_SECONDS = (5, 30)
+
+
+def _new_session():
+    """The session every request goes through, OAuth, v2 and open API alike.
+
+    ``requests`` waits for ever unless a call names a limit, and ticktick-py's
+    calls name none. A read is tried again once; a write only if no connection
+    was made, which is ticktick-py's own rule.
+    """
+    session = requests_retry_session(retries=1)
+    for adapter in session.adapters.values():
+        # Obeyed, it is an uncapped sleep on the event loop.
+        adapter.max_retries.respect_retry_after_header = False
+    session.request = functools.partial(session.request, timeout=_CONNECT_AND_READ_SECONDS)
+    return session
 
 
 def _status_of(exc: BaseException) -> Optional[int]:
@@ -377,6 +396,7 @@ class TickTickClientSingleton:
                     client_id=CLIENT_ID,
                     client_secret=CLIENT_SECRET,
                     redirect_uri=REDIRECT_URI,
+                    session=_new_session(),
                     cache_path=str(cache_path),
                 )
 

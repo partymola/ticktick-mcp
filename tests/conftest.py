@@ -25,10 +25,11 @@ fake_config.dotenv_dir_path = Path("/tmp/ticktick-mcp-test")
 sys.modules["ticktick_mcp.config"] = fake_config
 
 # Also mock the ticktick library's OAuth2 and TickTickClient to prevent
-# any real authentication attempts
-fake_ticktick_oauth2 = types.ModuleType("ticktick.oauth2")
-fake_ticktick_oauth2.OAuth2 = MagicMock()
-sys.modules["ticktick.oauth2"] = fake_ticktick_oauth2
+# any real authentication attempts. The rest of ticktick.oauth2 stays real: it
+# builds the session, which contacts nothing by itself.
+import ticktick.oauth2  # noqa: E402
+
+ticktick.oauth2.OAuth2 = MagicMock()
 
 fake_ticktick_api = types.ModuleType("ticktick.api")
 fake_ticktick_api.TickTickClient = MagicMock()
