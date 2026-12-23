@@ -14,8 +14,8 @@ not handle on its own:
   alongside the data.
 
 Day-of-week validation is enforced on create/update: callers must supply
-``expectedDayOfWeek`` whenever they set ``dueDate``, and a mismatch
-raises before any API call.
+``expectedDayOfWeek`` whenever they set ``dueDate`` to a new date, and a
+mismatch raises before any API call.
 """
 
 import datetime
@@ -890,7 +890,8 @@ async def update_task(task_object: TaskObject) -> str:
     Args:
         task_object (TaskObject): Must include ``id``. All other fields
             are optional; set only the ones you want to change. When
-            ``dueDate`` is set you must also set ``expectedDayOfWeek``.
+            ``dueDate`` is set you must also set ``expectedDayOfWeek``,
+            unless it is the date the task already has.
             Names may be camelCase or snake_case (``dueDate`` or
             ``due_date``). A name that is not a task field is an error, and
             nothing is changed. ``projectId`` takes a project's ID or name;
@@ -917,7 +918,8 @@ async def update_task(task_object: TaskObject) -> str:
         ``unknown``: the update may have been made, so check first.
 
     Limitations:
-        - A fetched task may be sent back whole. The fields this tool cannot
+        - A fetched task may be sent back whole. A completed one with a due
+          date still needs ``expectedDayOfWeek``. The fields this tool cannot
           set (``etag``, ``kind``, ``parentId``, ``columnId`` and the like)
           are left as they are, and ``_verification_warnings`` names one
           sent with a different value. Nest a task with
@@ -971,17 +973,7 @@ async def update_task(task_object: TaskObject) -> str:
         client = TickTickClientSingleton.get_client()
 
         # Day-of-week validation before any I/O.
-        if "dueDate" in task_object.model_fields_set and task_object.dueDate is not None:
-            if not task_object.expectedDayOfWeek:
-                return format_response(
-                    {
-                        "error": (
-                            "dueDate set but expectedDayOfWeek is missing. "
-                            "Supply the English day name to confirm the date."
-                        ),
-                        "status": "error",
-                    }
-                )
+        if task_object.dueDate is not None and task_object.expectedDayOfWeek:
             _validate_day_of_week(
                 task_object.dueDate,
                 task_object.expectedDayOfWeek,
@@ -1000,6 +992,21 @@ async def update_task(task_object: TaskObject) -> str:
             return format_response(
                 {"error": f"Task not found: {task_object.id}", "status": "error"}
             )
+
+        # The date the task already has is not one the caller worked out.
+        if task_object.dueDate is not None and not task_object.expectedDayOfWeek:
+            zone = existing.get("timeZone")
+            due = _instant(task_object.dueDate, task_object.timeZone or zone)
+            if due is None or due != _instant(existing.get("dueDate"), zone):
+                return format_response(
+                    {
+                        "error": (
+                            "dueDate set but expectedDayOfWeek is missing. "
+                            "Supply the English day name to confirm the date."
+                        ),
+                        "status": "error",
+                    }
+                )
 
         # The task's own project needs no confirming. Any other must be one the
         # account has: TickTick answers an update it cannot route with "".

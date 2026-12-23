@@ -22,6 +22,8 @@ STORED = {
     "status": 0,
     "priority": 0,
     "timeZone": "Europe/London",
+    "startDate": "2026-06-15T19:45:00.000+0000",
+    "dueDate": "2026-06-15T19:45:00.000+0000",
     "tags": ["work"],
     "etag": "e1",
     "modifiedTime": "2026-06-01T10:00:00.000+0000",
@@ -101,6 +103,33 @@ def test_another_name_for_a_field_sets_that_field(client, snake, value, camel):
     assert "error" not in result
     assert _sent(client)[camel] == value
     assert snake == camel or snake not in _sent(client)
+
+
+@pytest.mark.parametrize(
+    "due", [STORED["dueDate"], "2026-06-15T20:45:00+01:00", "2026-06-15T20:45:00"]
+)
+def test_the_due_date_a_task_already_has_needs_no_weekday(client, due):
+    """It is not a date the caller worked out, so there is no mistake to catch."""
+    assert "error" not in _update(title="New", dueDate=due)
+    client.task.update.assert_called_once()
+
+
+def test_a_local_due_date_is_read_in_the_zone_sent_with_it(client):
+    """20:45 is the stored time in London, and another moment in Tokyo."""
+    result = _update(dueDate="2026-06-15T20:45:00", timeZone="Asia/Tokyo")
+    assert "expectedDayOfWeek is missing" in result["error"]
+
+
+def test_a_weekday_that_is_given_is_still_checked(client):
+    result = _update(dueDate=STORED["dueDate"], expectedDayOfWeek="Friday")
+    assert "falls on Monday" in result["error"]
+    client.task.update.assert_not_called()
+
+
+@pytest.mark.parametrize("stored", [STORED["dueDate"], None])
+def test_a_due_date_nobody_can_read_needs_its_weekday(client, stored):
+    client.get_by_id.side_effect = lambda i, *a, **k: {**STORED, "dueDate": stored}
+    assert "expectedDayOfWeek is missing" in _update(dueDate="whenever")["error"]
 
 
 def test_a_snake_case_due_date_is_checked_against_its_weekday(client):

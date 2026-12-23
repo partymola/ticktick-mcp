@@ -126,6 +126,7 @@ Every success path is tagged, so a caller branches on `outcome` alone and never 
 - **A read-only field sent with a new value warns**, because `parentId`, `kind` and `deleted` are things a caller could mean to change. `parentId` and `deleted` warn even for a task that is not in the list, where there is nothing to compare with. `_BOOKKEEPING_FIELDS` differ in any older copy, so they do not warn.
 - **`all_day` and `allDay` set `isAllDay`, and `repeat` sets `repeatFlag`.** The merged body already carries the stored field, and a second name for it would contradict it.
 - **A null `projectId` is dropped**, since every task is in a project. Kept, it would read as a move and reach TickTick as null (`test_a_null_project_leaves_the_task_where_it_is`).
+- **The due date a task already has needs no `expectedDayOfWeek`**, or a whole task could not be sent back. The check exists for a date the caller worked out. It compares moments, not text, and a weekday that is given is checked either way. A completed task has no stored copy to compare, so its date still needs one (`test_the_due_date_a_task_already_has_needs_no_weekday`).
 - **One field given under two names is refused**, since either value winning would drop the other.
 - **A reminder with no trigger is refused only when the caller sent it.** One already stored is left out of the body, because refusing there would block every update of that task. Pinned by `TestAReminderWithNoTriggerIsRefused`.
 

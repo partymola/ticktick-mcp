@@ -15,7 +15,7 @@ Unofficial. Not affiliated with TickTick Ltd. Built on [`ticktick-py`](https://g
 
 - **Full task lifecycle** - create, update, complete, move, subtask, and delete
 - **Field-preserving updates** - `ticktick_update_task` re-fetches the task and overlays only the fields you set, sending its other editable fields back with them
-- **Day-of-week validation** - any call that sets a date must confirm the weekday, catching off-by-one date mistakes before they reach the server
+- **Day-of-week validation** - any call that sets a new due date must confirm the weekday, catching off-by-one date mistakes before they reach the server
 - **Read-after-write verification** - create/update compare the server's response with what was sent and surface `_verification_warnings` when it doesn't match
 - **Compact listing** - list tools return a trimmed view by default so large projects stay under the MCP result-size cap (see below)
 - **Fresh reads** - read tools re-sync server state on demand, so edits made from the TickTick app on other devices show up without a restart
