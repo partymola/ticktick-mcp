@@ -91,11 +91,11 @@ class TestDeleteTasks:
             "ticktick_mcp.tools.task_tools.TickTickClientSingleton.get_client",
             return_value=mock_client,
         ):
-            result = run(ticktick_delete_tasks(task_ids="t_completed", project_id="pX"))
+            result = run(ticktick_delete_tasks(task_ids="completed1", project_id="pX"))
 
         # delete should be called with a minimal dict {id, projectId}
         called = mock_client.task.delete.call_args[0][0]
-        assert called == {"id": "t_completed", "projectId": "pX"}
+        assert called == {"id": "completed1", "projectId": "pX"}
         parsed = json.loads(result)
         assert parsed["status"] == "success"
 

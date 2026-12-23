@@ -15,6 +15,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Security
 
+- A task ID written as a path, such as `x/../<id>`, is refused. It passed the protected-task check and then reached the protected task. The tools that change tasks now accept only letters and digits in a task ID.
 - A failed TickTick authorisation no longer shows your client secret or the one-time code. Both appeared in the error text, the tool reply and the log. **If you have shared such an error or a log holding one, reset the client secret at developer.ticktick.com.**
 
 ## [0.7.2] - 2026-12-07

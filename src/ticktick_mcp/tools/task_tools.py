@@ -188,6 +188,7 @@ def _title_marker_warning(title: str) -> Optional[str]:
 
 
 PROTECTED_TASK_IDS_ENV = "TICKTICK_MCP_PROTECTED_TASK_IDS"
+_PLAIN_ID = re.compile(r"[A-Za-z0-9]+")
 
 
 def _norm_task_id(value: Any) -> str:
@@ -216,17 +217,29 @@ if PROTECTED_TASK_IDS:
 
 
 def _protected_refusal(ids) -> Optional[str]:
-    """Return a refusal payload if any of ``ids`` names a protected task.
+    """Return a refusal payload if any of ``ids`` names a protected task, or is
+    not a plain id. The second applies whether or not anything is protected.
 
     Runs before anything that reads or writes the task. A batch containing one
-    protected id is refused whole, because a partial delete cannot be undone.
+    refused id is refused whole, because a partial delete cannot be undone.
     """
-    if not PROTECTED_TASK_IDS:
-        return None
     hits = sorted({_norm_task_id(i) for i in ids} & PROTECTED_TASK_IDS)
-    if not hits:
-        return None
-    return _refusal_payload(hits, "named directly")
+    if hits:
+        return _refusal_payload(hits, "named directly")
+
+    # An id goes into the request path, where "x/../<id>" becomes "<id>".
+    odd = [i for i in ids if isinstance(i, str) and i and not _PLAIN_ID.fullmatch(i)]
+    if odd:
+        return format_response(
+            {
+                "error": (
+                    f"Not a task id: {', '.join(repr(i) for i in odd)}. A task id holds only "
+                    "letters and digits. Nothing was changed."
+                ),
+                "status": "error",
+            }
+        )
+    return None
 
 
 def _protected_relation_refusal(client, ids, already_fresh: bool = False) -> Optional[str]:

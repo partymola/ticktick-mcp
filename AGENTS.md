@@ -181,7 +181,7 @@ The forced refresh sits on the refusal path only, so a correct id costs nothing 
 
 `TICKTICK_MCP_PROTECTED_TASK_IDS` (space- or comma-separated) names tasks no mutating tool may change. The guard is two stages, both in `task_tools.py`. Both return `outcome: "protected_task"` on a hit; the second can also return `outcome: "protection_unverifiable"` when it cannot read local state and therefore cannot rule a protected relation in or out - either because the refresh failed or because `client.state` is not a dict (the predicate is `isinstance`, so a `Mapping` that is not a dict is refused too - no ticktick-py client carries one):
 
-- **`_protected_refusal(ids)`** - a pure id comparison, the first statement of `update_task`, `ticktick_complete_task`, `ticktick_delete_tasks`, `ticktick_move_task` and `ticktick_make_subtask`.
+- **`_protected_refusal(ids)`** - a pure check of the ids as written, the first statement of `update_task`, `ticktick_complete_task`, `ticktick_delete_tasks`, `ticktick_move_task` and `ticktick_make_subtask`.
 - **`_protected_relation_refusal(client, ids)`** - catches a protected task reached through a task nobody named. TickTick propagates delete and move through subtasks, and a reparent restructures a task that was not an argument. Runs in `delete`, `move` and `make_subtask`. Forces a refresh itself before deciding, so it adds one request per call while protection is configured and none when it is not; if that refresh fails it refuses rather than deciding on a snapshot it could not update, because a wrong answer here permits a delete that cannot be undone.
 
 Invariants, each pinned by a test in `tests/test_protected_tasks.py` or `tests/test_protected_tasks_gaps.py`, and each verified to fail against a deliberately broken build:
@@ -190,8 +190,9 @@ Invariants, each pinned by a test in `tests/test_protected_tasks.py` or `tests/t
 - A batch delete containing one protected ID is refused **whole**. Partial deletion cannot be undone.
 - `make_subtask` guards **both** ends; so does the relation stage.
 - Caller ids and configured ids go through the same `_norm_task_id` funnel (strip, unquote, casefold). Normalising only the configured side would let a padded or recased id through to the API, which resolves it anyway.
+- **An id that is not plain letters and digits is refused, protection or none.** An id goes into a request path, and `x/../<id>` compares as a different id and is then normalised to `<id>` on the way out. An allow-list closes the class, where adding cases to `_norm_task_id` would leave the next encoding open. The protected comparison comes first, so a quoted or padded protected id still answers `protected_task`. Pinned by `tests/test_task_id_shape.py`.
 - `update_task` accepts a raw dict as well as a `TaskObject`, and the guard runs before that normalisation, so it reads the ID from either shape.
-- An unset variable means no protection and no behaviour change.
+- An unset variable means no protection, and leaves only the plain-id check running.
 - Reads are never blocked.
 
 - A failed refresh and a `client.state` that is not a dict are both refusals. Not "anything it cannot read" - a lookup that raises mid-walk still allows, which is the known limit below. The two that refuse are the ones where nothing could be read *at all*, and reading that as "no relations" is the fail-open answer: it looks identical to the fail-safe one in a test whose mock state iterates as empty.

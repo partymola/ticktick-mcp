@@ -418,14 +418,8 @@ def test_orphans_with_a_non_string_parent_id_are_not_pooled_into_one_bucket(prot
         ]
     }
     client.get_by_id.side_effect = lambda i, *a, **k: {}
-    with patch(
-        "ticktick_mcp.tools.task_tools.TickTickClientSingleton.get_client", return_value=client
-    ):
-        result = json.loads(asyncio.run(ticktick_delete_tasks(["   "], project_id="p1")))
-    # Positively, not just "not refused": any error payload carries no outcome
-    # at all, so the negative alone would also pass on a crash.
-    assert result.get("outcome") != "protected_task"
-    assert client.task.delete.called
+    # Asked of the guard itself: the tools refuse a blank id before reaching it.
+    assert task_tools._protected_relation_refusal(client, ["   "]) is None
 
 
 @pytest.mark.parametrize("state", [None, [], "tasks", 0], ids=["none", "list", "str", "int"])
