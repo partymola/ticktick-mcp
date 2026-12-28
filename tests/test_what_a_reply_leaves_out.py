@@ -6,6 +6,7 @@ must survive that: a change that did not take, a note, a date.
 """
 
 import asyncio
+import datetime
 import json
 import re
 from unittest.mock import patch
@@ -270,13 +271,15 @@ class TestATrimmedReplySentBack:
 
 
 class TestTheCompletionQueue:
+    NOW = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.000+0000")
+
     def _queue(self, *completed):
         fake = FakeAccount()
         fake.http_get = lambda url, **kwargs: list(completed)
-        return run(fake, ticktick_get_unprocessed_completions("p1", days=36500))
+        return run(fake, ticktick_get_unprocessed_completions("p1", days=1))
 
     def test_a_task_with_no_note_is_what_was_done_and_when(self):
-        done = {**PLAIN, "status": 2, "completedTime": DUE}
+        done = {**PLAIN, "status": 2, "completedTime": self.NOW}
         (row,) = self._queue(done)
         assert row == {
             "id": "t1",
@@ -286,7 +289,7 @@ class TestTheCompletionQueue:
             "startDate": DUE,
             "dueDate": DUE,
             "timeZone": "Europe/London",
-            "completedTime": DUE,
+            "completedTime": self.NOW,
         }
 
     def test_a_note_and_every_field_that_is_set_are_kept(self):
@@ -302,5 +305,5 @@ class TestTheCompletionQueue:
             "priority": 5,
             "tags": ["home"],
         }
-        (row,) = self._queue(task(status=2, completedTime=DUE, **note))
+        (row,) = self._queue(task(status=2, completedTime=self.NOW, **note))
         assert {k: row[k] for k in note} == note
