@@ -28,7 +28,7 @@ classifiers = [
 # against. A range leaves the choice to the resolver, so a breaking release
 # can reach installs unannounced. Bump deliberately, never by widening a spec.
 dependencies = [
-    "mcp==2.3.0",
+    "mcp==2.4.1",
     "anyio==4.16.0",
     "python-dotenv==1.2.4",
     "pydantic==2.14.4",
