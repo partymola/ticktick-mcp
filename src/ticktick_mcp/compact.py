@@ -1,16 +1,15 @@
-"""Compact rendering for the list-returning task tools.
+"""What the tools leave out of the tasks they return.
 
-The list tools (``ticktick_get_tasks_from_project``, ``ticktick_filter_tasks``)
-can return large task sets whose ``content`` blobs dominate the payload, enough
-to exceed the client's result cap and force a dump-to-disk fallback. Compact
-mode keeps the light, browsing-relevant fields plus a short ``contentPreview``
-and drops the heavy blobs (``content``, ``desc``, checklist ``items``) and
-bulky sync metadata (``etag``, ``modifiedTime``, ``creator`` ...).
+``compact_task`` makes a row of the list tools
+(``ticktick_get_tasks_from_project``, ``ticktick_filter_tasks``), whose full
+task sets are large enough to exceed the client's result cap. A row is for
+browsing: it drops the heavy blobs (``content``, ``desc``, checklist
+``items``), the sync metadata, and every field that is empty or holds its
+default. ``written_task`` makes the reply to a create or an update.
 
-Full content for any single task stays reachable via ``ticktick_get_by_id``.
-
-Compact mode is for browsing/listing ONLY. ``ticktick_update_task`` takes an id
-and the fields to change, and reads the rest of the task itself.
+The whole of any single task stays reachable via ``ticktick_get_by_id``.
+``ticktick_update_task`` takes an id and the fields to change, and reads the
+rest of the task itself, so a row needs nothing for its sake.
 """
 
 import logging
@@ -21,26 +20,29 @@ from .helpers import _parse_due_date, format_response
 
 logger = logging.getLogger(__name__)
 
+DETAIL_TITLES = "titles"
 DETAIL_COMPACT = "compact"
 DETAIL_FULL = "full"
-VALID_DETAILS = (DETAIL_COMPACT, DETAIL_FULL)
+VALID_DETAILS = (DETAIL_TITLES, DETAIL_COMPACT, DETAIL_FULL)
 
-# Light fields kept verbatim in compact mode. Everything else -- notably the
-# heavy content/desc/items blobs and bulky metadata (etag, modifiedTime,
-# createdTime, creator, sortOrder, kind, focusSummaries ...) -- is dropped;
-# the full object stays reachable via ticktick_get_by_id.
+# The fields a row can carry, beside contentPreview.
 COMPACT_FIELDS = (
     "id",
     "projectId",
     "title",
     "dueDate",
     "startDate",
+    "completedTime",
     "priority",
     "status",
     "isAllDay",
     "timeZone",
     "tags",
 )
+
+# TickTick's own record keeping. It says nothing about the task to a caller,
+# and ``ticktick_update_task`` cannot set any of it.
+SYNC_FIELDS = frozenset({"etag", "etimestamp", "creator", "createdTime", "modifiedTime"})
 
 CONTENT_PREVIEW_CHARS = 200
 
@@ -56,17 +58,14 @@ _NOTE_RESERVE = 1000
 def normalise_detail(detail: Any) -> str:
     """Return a validated detail level.
 
-    Accepts case-insensitive ``"compact"`` / ``"full"`` (and ``None`` ->
+    Accepts one of ``VALID_DETAILS`` in any case (and ``None`` ->
     ``"compact"``). Raises ``ValueError`` on anything else so callers never
     silently fall back to the wrong level.
     """
     norm = detail or DETAIL_COMPACT
-    if not isinstance(norm, str):
-        raise ValueError(f"Invalid detail {detail!r}. Use 'compact' or 'full'.")
-    norm = norm.strip().lower()
-    if norm not in VALID_DETAILS:
-        raise ValueError(f"Invalid detail {detail!r}. Use 'compact' or 'full'.")
-    return norm
+    if isinstance(norm, str) and norm.strip().lower() in VALID_DETAILS:
+        return norm.strip().lower()
+    raise ValueError(f"Invalid detail {detail!r}. Use 'titles', 'compact' or 'full'.")
 
 
 def _content_preview(task: dict) -> str:
@@ -80,15 +79,41 @@ def _content_preview(task: dict) -> str:
     return text[:CONTENT_PREVIEW_CHARS] + "..."
 
 
-def compact_task(task: dict) -> dict:
-    """Reduce a full task dict to its compact, browsing-friendly form."""
+def compact_task(task: dict, project_id: Optional[str] = None, preview: bool = True) -> dict:
+    """Reduce a full task dict to a row of a list.
+
+    ``project_id`` is the project the caller asked for, which its rows do not
+    repeat. A start is left out only when it is the due date, so that a task
+    running over several days never looks like one on a single day.
+    """
     if not isinstance(task, dict):
         return task
-    out = {k: task[k] for k in COMPACT_FIELDS if k in task}
-    out["contentPreview"] = _content_preview(task)
+    out = {k: task[k] for k in COMPACT_FIELDS if task.get(k) or (k == "title" and k in task)}
+    if out.get("startDate") == out.get("dueDate"):
+        out.pop("startDate", None)
+    if not out.get("status"):  # a reopened task can still hold one
+        out.pop("completedTime", None)
+    if out.get("projectId") == project_id:
+        out.pop("projectId", None)
+    if preview and (text := _content_preview(task)):
+        out["contentPreview"] = text
     # Defensive: never drop verification warnings if a caller attached them.
     if "_verification_warnings" in task:
         out["_verification_warnings"] = task["_verification_warnings"]
+    return out
+
+
+def written_task(reply: dict, sent: dict) -> dict:
+    """The task TickTick answered a write with, less what the caller knows.
+
+    ``content`` goes only when it is what the caller sent: one they did not
+    name may have been changed elsewhere since they read it. Every other field
+    a caller can set stays, empty or not: few of them are compared after a
+    write, so the reply can be the only sign that one did not take.
+    """
+    out = {k: v for k, v in reply.items() if k not in SYNC_FIELDS}
+    if "content" in sent and out.get("content") == sent["content"]:
+        out.pop("content", None)
     return out
 
 
@@ -103,15 +128,17 @@ def render_task_list(
     detail: str = DETAIL_COMPACT,
     char_budget: int = DEFAULT_CHAR_BUDGET,
     stale_note: Optional[str] = None,
+    project_id: Optional[str] = None,
 ) -> str:
     """Serialise a task list for an MCP list tool.
 
     ``detail="full"`` returns the raw objects unchanged, byte-for-byte what
-    ``format_response`` gives for them. ``detail="compact"``
-    (the default) drops heavy fields and, if the compact payload would still
-    exceed ``char_budget``, returns the soonest-due tasks up to the budget and
-    appends an explicit truncation note. Nothing is ever dropped silently.
-    ``stale_note`` becomes a last element of its own in either view.
+    ``format_response`` gives for them. ``detail="compact"`` (the default)
+    returns a ``compact_task`` row for each, and ``detail="titles"`` the same
+    rows without the preview. If the rows would still exceed ``char_budget``,
+    the soonest-due ones up to the budget are returned, with an explicit
+    truncation note. Nothing is ever dropped silently.
+    ``stale_note`` becomes a last element of its own in every view.
     """
     # Defensive: callers pass lists, but never crash on a stray shape.
     if not isinstance(tasks, list):
@@ -121,7 +148,7 @@ def render_task_list(
     if detail == DETAIL_FULL:
         return format_response(tasks + last)
 
-    compacted = [compact_task(t) for t in tasks]
+    compacted = [compact_task(t, project_id, preview=detail != DETAIL_TITLES) for t in tasks]
     rendered = format_response(compacted + last)
     if len(rendered) <= char_budget:
         return rendered
@@ -139,12 +166,12 @@ def render_task_list(
         kept.append(ordered[0])
 
     omitted = len(compacted) - len(kept)
+    shorter = "" if detail == DETAIL_TITLES else 'detail="titles", '
     note = {
         "_truncation_note": (
-            f"Returned {len(kept)} of {len(compacted)} active tasks (soonest-due "
-            f"first); {omitted} omitted to stay under the {char_budget}-char "
-            "compact budget. Reach the rest with a narrower ticktick_filter_tasks "
-            'query, detail="full", or ticktick_get_by_id for a specific task.'
+            f"Returned {len(kept)} of {len(compacted)} tasks (soonest-due first); {omitted} "
+            f"omitted to stay under the {char_budget}-char budget. Reach the rest with {shorter}"
+            "a narrower ticktick_filter_tasks query, or ticktick_get_by_id for one open task."
         ),
         "_returned_count": len(kept),
         "_omitted_count": omitted,

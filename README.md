@@ -16,7 +16,7 @@ Unofficial. Not affiliated with TickTick Ltd. Built on [`ticktick-py`](https://g
 - **Full task lifecycle** - create, update, complete, move, subtask, and delete
 - **Field-preserving updates** - `ticktick_update_task` re-fetches the task and overlays only the fields you set, sending its other editable fields back with them
 - **Day-of-week validation** - any call that sets a new due date must confirm the weekday, catching off-by-one date mistakes before they reach the server
-- **Read-after-write verification** - create/update compare the server's response with what was sent and surface `_verification_warnings` when it doesn't match
+- **Read-after-write verification** - create/update check the title, content, priority and dates in the server's response against what was sent and surface `_verification_warnings` when they don't match
 - **Compact listing** - list tools return a trimmed view by default so large projects stay under the MCP result-size cap (see below)
 - **Fresh reads** - read tools re-sync server state on demand, so edits made from the TickTick app on other devices show up without a restart
 - **Completion tracking** - mark completed tasks as processed so an agent reviews each one exactly once, and completions made through this server record themselves
@@ -159,7 +159,7 @@ ticktick-mcp --version             Print the installed package version
 | `ticktick_delete_tasks` | Delete one or more tasks by ID, with every subtask beneath them; the reply names those subtasks |
 | `ticktick_move_task` | Move a task into a different project |
 | `ticktick_make_subtask` | Nest one task as a subtask of another in the same project |
-| `ticktick_get_tasks_from_project` | List every open task in a project (compact or full) |
+| `ticktick_get_tasks_from_project` | List every open task in a project (titles, compact or full) |
 | `ticktick_filter_tasks` | Find tasks by any mix of project, priority, tag, status, and due/completion-date window |
 | `ticktick_get_by_id` | Look up any task, project, or tag by its full ID |
 | `ticktick_get_all` | Dump all projects or all tags from local state |
@@ -192,13 +192,18 @@ A task like that made in the app keeps both dates while an update leaves them al
 
 ## Listing tasks: compact by default
 
-The list-returning tools - `ticktick_get_tasks_from_project` and `ticktick_filter_tasks` - default to `detail="compact"`. Compact output keeps the browsing-relevant fields (`id`, `projectId`, `title`, `dueDate`, `startDate`, `priority`, `status`, `isAllDay`, `timeZone`, `tags`) plus a `contentPreview` (the first ~200 chars of `content`), and drops the heavy `content`/`desc`/checklist `items` blobs and bulky sync metadata. This keeps large projects under the MCP result-size cap so the client does not have to spill the result to disk. Keyword search still works against `title` and `contentPreview`.
+The list-returning tools - `ticktick_get_tasks_from_project` and `ticktick_filter_tasks` - default to `detail="compact"`. Compact output keeps the browsing-relevant fields (`id`, `projectId`, `title`, `dueDate`, `startDate`, `completedTime`, `priority`, `status`, `isAllDay`, `timeZone`, `tags`) plus a `contentPreview` (the first 200 characters of `content`), and drops the heavy `content`/`desc`/checklist `items` blobs, reminders, the repeat rule, attachments, subtask links and bulky sync metadata. This keeps large projects under the MCP result-size cap so the client does not have to spill the result to disk. Keyword search still works against `title` and `contentPreview`.
 
+Of the fields it keeps, one with nothing to say is left out: an empty one, `status` on an open task, `isAllDay` on a task with a time, `priority` when there is none, a `startDate` equal to the `dueDate`, and the `projectId` of the project you asked for.
+
+- Only need an overview? Pass `detail="titles"`: the same without `contentPreview`.
 - Need the full objects? Pass `detail="full"`.
-- Need one task's full content? Use `ticktick_get_by_id`.
+- Need one task's full content? Use `ticktick_get_by_id` for an open task, and `ticktick_filter_tasks` with `detail="full"` for a completed one.
 - **Editing a task:** call `ticktick_update_task` with the task's ID and only the fields to change. It reads the rest of the task itself. A completed task also needs its `projectId`.
 
-If a compact result would still exceed the size budget, the soonest-due tasks are returned and a final `_truncation_note` element reports how many were omitted - nothing is dropped silently. Reach the rest with a narrower `ticktick_filter_tasks` query, `detail="full"`, or `ticktick_get_by_id`.
+If the list would still exceed the size budget, the soonest-due tasks are returned and a final `_truncation_note` element reports how many were omitted - nothing is dropped silently. Reach the rest with `detail="titles"`, a narrower `ticktick_filter_tasks` query, or `ticktick_get_by_id` for one open task.
+
+Creating or updating a task answers with the task. Its `content` is left out when it matches what was sent. TickTick's own sync fields are left out too. An update's reply that carries `outcome` keeps both.
 
 ## Freshness: reads stay current
 

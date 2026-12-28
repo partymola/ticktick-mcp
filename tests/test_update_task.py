@@ -255,7 +255,7 @@ class TestUpdateTaskReminderWarnings:
 
         result = self._update(mock_client, existing, content="New")
 
-        assert result["content"] == "New"
+        assert "error" not in result
         assert "_verification_warnings" not in result
 
     def test_a_task_with_reminders_keeps_them_without_a_warning(self, mock_client):
@@ -431,7 +431,7 @@ class TestUpdateTaskReminderWarnings:
         result = self._update(mock_client, REMINDED, after_update, content="New", reminders=[])
 
         mock_client.http_post.assert_called_once()
-        assert result["content"] == "New"
+        assert mock_client.task.update.call_args[0][0]["content"] == "New"
         assert "error" not in result
         assert any("could not be confirmed" in w for w in result["_verification_warnings"])
 

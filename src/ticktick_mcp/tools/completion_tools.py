@@ -14,6 +14,7 @@ from typing import Optional
 from tzlocal import get_localzone
 
 from ..client import TickTickClientSingleton
+from ..compact import SYNC_FIELDS
 from ..completion_db import get_processed_ids_for_project, init_db, is_processed, mark_processed
 from ..freshness import when_to_retry
 from ..helpers import ToolLogicError, format_response, require_ticktick_client
@@ -73,42 +74,26 @@ async def ticktick_get_unprocessed_completions(
     project_id: str,
     days: int = 30,
 ) -> str:
-    """
-    Returns completed tasks for a project that have NOT yet been marked as
-    processed by a domain agent.
+    """List a project's completed tasks that nobody has marked as processed.
 
-    Could be called at the beginning of each conversation to check for new
-    completions. After reviewing each returned task, call
-    ticktick_mark_completion_processed to record that it has been handled.
+    Call it once per project at the start of a conversation. Read each task's
+    ``content``, where a note may be waiting, act on it, then call
+    ``ticktick_mark_completion_processed``.
 
-    A task completed through ticktick_complete_task is recorded by that tool,
-    so what this returns is what was completed elsewhere, in the TickTick app
-    or on another client, where a note may be waiting to be read. One
-    exception: no recurring completion is recorded, because it files its
-    completed instance under an id the completing call never sees, so that
+    These are mostly tasks completed elsewhere, as in the TickTick app, because
+    ``ticktick_complete_task`` records its own. A recurring task's completed
     instance appears here whoever completed it.
 
     Args:
-        project_id (str): TickTick project ID or name to check. Required.
-            Accepts the project's name as well as its ID
-            (case-insensitive, trimmed; "Inbox" resolves to the inbox).
-            Two projects sharing a name is an error, not a guess.
-        days (int): How many days back to look for completions. Default 30.
+        project_id (str): The project's ID or name.
+        days (int): How many days back to look. Default 30.
 
     Returns:
-        JSON list of unprocessed task objects (may be empty).
-        Each object includes: id, title, projectId, completedTime, content.
-        Error: {"error": "...", "status": "error"}
-
-    Usage Guide:
-        - Call once per project at the start of each conversation.
-        - For each returned task: read the content field, log meaningful
-          outcomes if appropriate, then call ticktick_mark_completion_processed.
-        - Example:
-            ticktick_get_unprocessed_completions(
-                project_id="your_project_id_here",
-                days=30
-            )
+        JSON list of tasks (may be empty). A field left out is empty, so a
+        task without ``content``, ``desc`` or ``items`` has no note. The
+        exceptions are ``createdTime``, ``modifiedTime`` and TickTick's other
+        sync fields, which never show.
+        Error: ``{"error": "...", "status": "error"}``.
     """
     init_db()
     project_id, error = _resolve_completion_project(project_id)
@@ -156,7 +141,9 @@ async def ticktick_get_unprocessed_completions(
         days,
         len(unprocessed),
     )
-    return format_response(unprocessed)
+    return format_response(
+        [{k: v for k, v in t.items() if v and k not in SYNC_FIELDS} for t in unprocessed]
+    )
 
 
 @mcp.tool(structured_output=False)
@@ -168,38 +155,22 @@ async def ticktick_mark_completion_processed(
     completed_time: Optional[str] = None,
     notes: Optional[str] = None,
 ) -> str:
-    """
-    Records that a domain agent has processed a completed task.
+    """Record that a completed task has been dealt with.
 
-    Call this after reviewing each task returned by
-    ticktick_get_unprocessed_completions. The task will no longer appear
-    in future calls to that tool.
+    Call it once for each task from ``ticktick_get_unprocessed_completions``,
+    after handling it. The task then stops appearing there.
 
     Args:
-        task_id (str): Full TickTick task ID. Required.
-        project_id (str): Project ID or name the task belongs to. Required.
-            Accepts the project's name as well as its ID
-            (case-insensitive, trimmed; "Inbox" resolves to the inbox).
-            Two projects sharing a name is an error, not a guess.
-        title (str, optional): Task title (stored for human-readable audit trail).
-        completed_time (str, optional): ISO completion timestamp from the task object.
-        notes (str, optional): Brief notes on how the completion was handled.
+        task_id (str): The task's full ID.
+        project_id (str): ID or name of the project the task is in.
+        title (str, optional): Task title, kept with the record.
+        completed_time (str, optional): The task's ``completedTime``.
+        notes (str, optional): How the completion was handled.
 
     Returns:
-        {"status": "ok", "task_id": "..."} on success.
-        {"status": "already_processed", "task_id": "..."} if already recorded.
-        {"error": "...", "status": "error"} on failure.
-
-    Usage Guide:
-        - Call once per task after finishing your handling of it.
-        - Example:
-            ticktick_mark_completion_processed(
-                task_id="abc123",
-                project_id="your_project_id_here",
-                title="Fix kitchen tap",
-                completed_time="2025-06-01T19:00:00+01:00",
-                notes="Replaced ceramic disc, resolved"
-            )
+        ``{"status": "ok", "task_id": "..."}``, or ``"already_processed"``
+        if it was already recorded.
+        ``{"error": "...", "status": "error"}`` on failure.
     """
     init_db()
     project_id, error = _resolve_completion_project(project_id)

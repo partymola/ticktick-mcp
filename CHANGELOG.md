@@ -5,6 +5,39 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+Answers about your tasks are shorter in this release, so they take up less of a conversation.
+
+### When you look at your tasks
+
+- **Quicker overviews**
+  - A list can now be just titles and dates, with priority and tags where a task has them. Ask for an overview, or for the `titles` view by name.
+  - The usual list skips what goes without saying, such as "not all-day" or "no priority" on every task. A long project fits more tasks in one answer.
+  - A list that is still too long suggests the `titles` view for the rest.
+
+### When you add or change a task
+
+- **Shorter confirmations**
+  - A note stored just as you wrote it is not repeated back to you. If what TickTick holds is different, the answer shows it, with a warning.
+
+### When you catch up on finished tasks
+
+- **Easier to read**
+  - Each finished task comes with its note and dates, without TickTick's own record keeping.
+
+### If you read the replies in a script
+
+- In `compact` lists, every field but `id` and `title` is left out when it is false, 0 or empty. `startDate` is left out when it equals `dueDate`, and `projectId` when the call named the project.
+- `compact` lists gain `completedTime` on completed tasks.
+- `ticktick_create_task` and `ticktick_update_task` leave out `content` when it matches what was sent, and `etag`, `etimestamp`, `creator`, `createdTime` and `modifiedTime`. An update's reply that carries both `outcome` and the task still has them.
+- `ticktick_get_unprocessed_completions` leaves out those five, and every field that is false, 0 or empty.
+- `detail="full"` and `ticktick_get_by_id` still give everything.
+
+### For developers
+
+- The longest tool descriptions are shorter.
+
 ## [0.8.0] - 2026-12-23
 
 A new task now keeps the repeat rule and all-day setting you ask for, and the times, dates and tags you give are read more the way you meant them. The answers are easier to rely on too: what was changed, what was not, and whether it is safe to try again. Most of the rest smooths out cases you are unlikely to have met.

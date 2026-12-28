@@ -2,6 +2,7 @@
 
 Compact mode is the default for the list-returning tools. It must:
   * drop the heavy content/desc/items blobs and add a contentPreview,
+  * leave out what is empty or usual (tests/test_what_a_reply_leaves_out.py),
   * keep a 65-task project comfortably under the size budget,
   * never drop a task silently -- over-budget results keep the soonest-due
     tasks and append an explicit truncation note,
@@ -38,19 +39,6 @@ def run(coro):
 
 # The heavy blobs; compact must drop them.
 HEAVY_FIELDS = ("content", "desc", "items")
-# Light fields compact must keep.
-KEEP_FIELDS = (
-    "id",
-    "projectId",
-    "title",
-    "dueDate",
-    "startDate",
-    "priority",
-    "status",
-    "isAllDay",
-    "timeZone",
-    "tags",
-)
 
 
 def _make_task(i: int, *, content_len: int = 700, due="2026-06-15T20:45:00.000+0000"):
@@ -68,7 +56,7 @@ def _make_task(i: int, *, content_len: int = 700, due="2026-06-15T20:45:00.000+0
         "sortOrder": -43980465111040 - i,
         "title": f"Synthetic task number {i}",
         "content": body[:content_len],
-        "desc": "",
+        "desc": "subtitle",
         "startDate": due,
         "dueDate": due,
         "timeZone": "Europe/London",
@@ -77,7 +65,7 @@ def _make_task(i: int, *, content_len: int = 700, due="2026-06-15T20:45:00.000+0
         "reminders": [],
         "priority": i % 6,
         "status": 0,
-        "items": [],
+        "items": [{"title": "step", "status": 0}],
         "modifiedTime": "2026-05-29T12:34:56.000+0000",
         "etag": f"etag{i:08x}",
         "deleted": 0,
@@ -98,6 +86,7 @@ class TestNormaliseDetail:
         assert normalise_detail(None) == "compact"
 
     def test_passthrough_compact_full(self):
+        assert normalise_detail("titles") == "titles"
         assert normalise_detail("compact") == "compact"
         assert normalise_detail("full") == "full"
 
@@ -123,12 +112,6 @@ class TestCompactTask:
         for heavy in HEAVY_FIELDS:
             assert heavy not in out
 
-    def test_keeps_light_fields(self):
-        task = _make_task(1)
-        out = compact_task(task)
-        for field in KEEP_FIELDS:
-            assert out[field] == task[field]
-
     def test_drops_bulky_metadata(self):
         out = compact_task(_make_task(1))
         for noise in ("etag", "modifiedTime", "createdTime", "creator", "sortOrder", "kind"):
@@ -147,12 +130,12 @@ class TestCompactTask:
         out = compact_task(task)
         assert out["contentPreview"] == "short note"
 
-    def test_content_preview_empty_when_no_content(self):
+    def test_no_content_preview_when_no_content(self):
         task = _make_task(1)
         task["content"] = ""
-        assert compact_task(task)["contentPreview"] == ""
+        assert "contentPreview" not in compact_task(task)
         task.pop("content")
-        assert compact_task(task)["contentPreview"] == ""
+        assert "contentPreview" not in compact_task(task)
 
     def test_preserves_verification_warnings(self):
         task = _make_task(1)

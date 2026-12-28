@@ -32,7 +32,14 @@ from ticktick.helpers.time_methods import convert_date_to_tick_tick_format
 from tzlocal import get_localzone
 
 from ..client import TickTickClientSingleton
-from ..compact import CONTENT_PREVIEW_CHARS, DETAIL_COMPACT, normalise_detail, render_task_list
+from ..compact import (
+    CONTENT_PREVIEW_CHARS,
+    DETAIL_COMPACT,
+    SYNC_FIELDS,
+    normalise_detail,
+    render_task_list,
+    written_task,
+)
 from ..completion_db import (
     clear_processed,
     get_processed_ids_for_project,
@@ -107,8 +114,7 @@ _READ_ONLY_FIELDS: frozenset[str] = frozenset(
         "repeatTaskId",
     }
 )
-_BOOKKEEPING_FIELDS: frozenset[str] = (_V2_OMITTED_FIELDS - {"deleted"}) | {
-    "etimestamp",
+_BOOKKEEPING_FIELDS: frozenset[str] = SYNC_FIELDS | {
     "contentPreview",
     "outcome",
     "completion_recorded",
@@ -145,12 +151,7 @@ _EXCLUDE_SENTINEL = object()
 
 
 class TaskObject(BaseModel):
-    """Pydantic model used for ``ticktick_update_task`` input.
-
-    Keys may be camelCase or snake_case, ``ticktick_create_task``'s names
-    included. ``expectedDayOfWeek`` is validation-only -- it never appears in
-    the serialised output sent to the API.
-    """
+    """The task fields to change. ``ticktick_create_task``'s names work too."""
 
     # "allow" keeps an unknown key for update_task to refuse by name.
     model_config = ConfigDict(extra="allow")
@@ -700,21 +701,18 @@ async def ticktick_create_task(
     """Create a new task.
 
     Args:
-        title (str): Task title. Required.
+        title (str): Task title. Required. TickTick reads ``#word``,
+            ``@name`` and ``~2h`` in it as markers, not as text.
         project_id (str, optional): Project ID or name. Defaults to inbox.
-            Accepts the project's name as well as its ID
-            (case-insensitive, trimmed; "Inbox" resolves to the inbox).
-            Two projects sharing a name is an error, not a guess.
         content (str, optional): Long-form content (markdown supported).
         desc (str, optional): Short description / checklist subtitle.
         all_day (bool, optional): True for all-day tasks.
-        start_date (str, optional): ISO 8601 start datetime, e.g.
-            ``"2026-04-13T09:00:00+01:00"``. TickTick keeps only one date for
-            a task made here, so a start that differs from ``due_date`` is
-            lost, and ``_verification_warnings`` says so. A task that runs
-            from one day or time to another has to be set in the TickTick
-            app.
-        due_date (str, optional): ISO 8601 due datetime.
+        start_date (str, optional): ISO 8601 start datetime. TickTick keeps
+            only one date for a task made here, so a start that differs from
+            ``due_date`` is lost, with a warning. A task that runs from one
+            day or time to another has to be set in the TickTick app.
+        due_date (str, optional): ISO 8601 due datetime, e.g.
+            ``"2026-04-13T09:00:00+01:00"``.
         expected_day_of_week (str, optional): English weekday name. Required
             when ``due_date`` is set; mismatch returns an error.
         time_zone (str, optional): IANA timezone. A date without an offset
@@ -728,36 +726,15 @@ async def ticktick_create_task(
         items (list[dict], optional): Subtask items.
 
     Returns:
-        JSON object containing the created task. ``_verification_warnings``
-        carries everything worth knowing about what landed: a response that
-        did not match what was sent, a due date that is missing and so will
-        fire no reminder at all or all-day and so no timed one, a title
-        character TickTick parses as a marker, and content longer than the
-        compact preview.
+        JSON object containing the created task. ``content`` is left out when
+        TickTick stored it as sent. ``_verification_warnings`` names a title,
+        content, priority or date that did not land as sent, and anything
+        that will not behave as expected. Other fields are not compared, so
+        check them in the reply.
         On failure: ``{"error": "...", "status": "error"}``. A call to
         TickTick that failed adds ``outcome``: ``not_sent`` (safe to try
         again), ``refused`` (nothing changed) or ``unknown`` (the task may
         exist, so look for it before creating it again).
-
-    Limitations:
-        - ``builder()`` in ``ticktick-py`` sometimes omits dates,
-          reminders, priority and timezone; we re-populate them after
-          the call.
-
-    Agent Usage Guide:
-        - Always pair ``due_date`` with ``expected_day_of_week``.
-        - Pass a project name directly, or list ids with
-          ticktick_get_all(search="projects").
-
-    Example:
-        ticktick_create_task(
-            title="Replace kitchen tap washer",
-            project_id="<your-project-id>",
-            due_date="2026-06-01T20:45:00+01:00",
-            expected_day_of_week="Monday",
-            time_zone="Europe/London",
-            priority=3,
-        )
     """
     client = TickTickClientSingleton.get_client()
 
@@ -878,13 +855,13 @@ async def ticktick_create_task(
 
         if content and len(content) > CONTENT_PREVIEW_CHARS:
             warnings.append(
-                f"Content is longer than the {CONTENT_PREVIEW_CHARS}-char compact preview. "
-                "List tools return compact output by default, so the remainder will not "
-                "appear there or match a keyword search against it - keep the searchable "
-                "part first, or park the detail elsewhere and reference it."
+                f"Content is longer than the {CONTENT_PREVIEW_CHARS}-char preview in compact "
+                "lists, so start it with the words a search there should find."
             )
 
-        result = dict(created) if isinstance(created, dict) else {"result": created}
+        result = (
+            written_task(created, task_dict) if isinstance(created, dict) else {"result": created}
+        )
         if warnings:
             result["_verification_warnings"] = warnings
 
@@ -909,75 +886,53 @@ async def ticktick_create_task(
 async def update_task(task_object: TaskObject) -> str:
     """Update an existing task without wiping unmodified fields.
 
-    Send only the fields to change. The tool fetches the current task and
-    overlays ONLY the fields the caller explicitly set
-    (``exclude_unset=True``), sending the other editable fields back with them.
+    Send ``id`` and only the fields to change. The tool reads the rest of the
+    task itself. ``content``, ``items`` and ``tags`` replace what is there, so
+    read the task with ``ticktick_get_by_id`` before you add to one of them (a
+    completed one with ``ticktick_filter_tasks`` and ``detail="full"``): a
+    list shows a note cut short and no checklist. To reschedule, send the new
+    ``dueDate`` with ``expectedDayOfWeek``; do NOT complete and recreate.
 
     Args:
-        task_object (TaskObject): Must include ``id``. All other fields
-            are optional; set only the ones you want to change. When
-            ``dueDate`` is set you must also set ``expectedDayOfWeek``,
-            unless it is the date the task already has. A date without an
-            offset is read in ``timeZone`` if you send one, else in the
-            task's own zone, else in the TickTick account's. A task that is
-            not among your open ones cannot be looked up, and
-            ``_verification_warnings`` then names the zone used.
-            Names may be camelCase or snake_case (``dueDate`` or
-            ``due_date``). A name that is not a task field is an error, and
-            nothing is changed. ``projectId`` takes a project's ID or name;
-            one the account does not have is an error too.
+        task_object (TaskObject): Must include ``id``. A new ``dueDate``
+            needs ``expectedDayOfWeek``. A date without an offset is read in
+            ``timeZone`` if you send one, else in the task's own zone, else
+            in the TickTick account's. ``projectId`` takes a project's ID or
+            name. Names may be camelCase or snake_case; one that is not a
+            task field is an error, and nothing is changed.
 
     Returns:
-        JSON object containing the updated task.
-        ``_verification_warnings`` is attached when the response did not
-        match what we sent, when a ``reminders: []`` removal could not be
-        confirmed, and when ``status: 0`` was set but the local completion
-        record could not be cleared. That last one says nothing about whether
-        the update itself landed.
+        JSON object containing the updated task. Without an ``outcome``,
+        ``content`` is left out when TickTick stored it as you sent it, so
+        there is no need to read the task again for it.
+        ``_verification_warnings`` names a title, content, priority or date
+        that did not land as sent, and anything that could not be confirmed.
+        Other fields, and a value you removed with ``null``, are not
+        compared, so check them in the reply.
         ``outcome`` is added when TickTick answered with nothing and the
         task was read back instead. ``updated``: it holds every value sent.
         ``no_op``: it did not change, so the update did not apply.
         ``unconfirmed``: some values sent are not in it, or it could not be
-        read back at all. ``_verification_warnings`` says which; look at the
-        task before sending them again.
-        On failure: ``{"error": "...", "status": "error"}``. With
-        ``outcome: "project_list_unverifiable"`` the project list could not
-        be refreshed to confirm ``projectId``, so retry rather than
-        concluding the project is gone. ``not_sent``: nothing was
-        sent, so it is safe to try again. ``refused``: nothing changed.
-        ``unknown``: the update may have been made, so check first.
+        read back at all; look at the task before sending them again.
+        On failure: ``{"error": "...", "status": "error"}``, with
+        ``outcome`` ``not_sent`` (safe to try again), ``refused`` (nothing
+        changed), ``unknown`` (it may have been made, so check first) or
+        ``project_list_unverifiable`` (retry; the project may exist).
 
     Limitations:
         - TickTick keeps only one date for a task whose dates are changed
           here. A task that runs from one day or time to another, set in the
           TickTick app, keeps both while you leave its dates alone. Changing
-          either one leaves it with the due date only, and
-          ``_verification_warnings`` names the start that was lost. Removing
-          the due date (``null``) removes the start as well.
-        - A fetched task may be sent back whole. A completed one with a due
-          date still needs ``expectedDayOfWeek``. The fields this tool cannot
-          set (``etag``, ``kind``, ``parentId``, ``columnId`` and the like)
-          are left as they are, and ``_verification_warnings`` names one
-          sent with a different value. Nest a task with
-          ``ticktick_make_subtask``.
-        - Setting ``status: 0`` also clears any local record of this task's
-          earlier completion, so a later completion is surfaced by
-          ``ticktick_get_unprocessed_completions`` again. A clear that fails
-          is reported in ``_verification_warnings``.
+          either one leaves it with the due date only, with a warning.
+          ``dueDate: null`` removes the start and the reminders as well.
+        - It cannot set ``parentId``, ``kind``, ``columnId`` and the like.
+          Nest a task with ``ticktick_make_subtask``.
+        - ``status: 0`` reopens a task, and lets its next completion reach
+          ``ticktick_get_unprocessed_completions`` again.
         - ``reminders: []`` removes whatever reminders the task has at that
           moment, so do not send it back from an old copy of the task.
-          ``_verification_warnings`` says so if the removal could not be
-          confirmed. ``reminders: null`` leaves them alone. A non-empty list
-          replaces them; each entry is a trigger string such as
-          ``"TRIGGER:-PT30M"``, or an object with one under ``trigger``. An
-          entry without a trigger is an error. Sending ``dueDate`` and
-          ``startDate`` as ``null`` removes the date, and its reminders with
-          it.
-
-    Agent Usage Guide:
-        - To reschedule a task, send a single update with the new
-          ``dueDate`` + ``expectedDayOfWeek``. Do NOT complete and
-          recreate.
+          ``reminders: null`` leaves them alone. A non-empty list replaces
+          them; each entry is a trigger string such as ``"TRIGGER:-PT30M"``.
 
     Example:
         ticktick_update_task(task_object={
@@ -1217,7 +1172,7 @@ async def update_task(task_object: TaskObject) -> str:
             # No re-read and no reminder clear: both work from local state,
             # and the clear would send the old task back over this update.
             if isinstance(updated, dict) and updated:
-                result = dict(updated)
+                result = written_task(updated, explicit)
                 warnings = [
                     NOT_READ_BACK,
                     *verify_mutation("update", body, updated),
@@ -1291,7 +1246,7 @@ async def update_task(task_object: TaskObject) -> str:
             *warnings,
             *clear_warning,
         ]
-        result = dict(updated)
+        result = written_task(updated, explicit)
         if warnings:
             result["_verification_warnings"] = warnings
 
@@ -1527,46 +1482,37 @@ async def ticktick_get_tasks_from_project(project_id: str, detail: str = DETAIL_
     """Return every open task in a project.
 
     Args:
-        project_id (str): The project's ID or name. Accepts the project's name as well as its ID
-            (case-insensitive, trimmed; "Inbox" resolves to the inbox).
-            Two projects sharing a name is an error, not a guess.
-            List them with ``ticktick_get_all(search="projects")``.
-        detail (str, optional): ``"compact"`` (default) or ``"full"``.
-            Compact drops the heavy ``content``/``desc``/checklist
-            ``items`` blobs and bulky sync metadata, keeping id,
-            projectId, title, dueDate, startDate, priority, status,
-            isAllDay, timeZone, tags plus a ``contentPreview`` (first
-            ~200 chars of content) so keyword search still works. Full
-            returns the raw task objects unchanged.
+        project_id (str): The project's ID or name. List them with
+            ``ticktick_get_all(search="projects")``.
+        detail (str, optional): ``"titles"`` is the shortest: ids, titles
+            and dates, with priority and tags where set. ``"compact"``
+            (default) adds ``contentPreview``, the first 200 characters of
+            ``content``, ending in ``...`` when it was cut. ``"full"`` gives
+            the raw task objects, whatever their size.
 
     Returns:
-        Compact (default): JSON list of compact task objects. If the
-        compact payload would still exceed the size budget, the
-        soonest-due tasks are returned and a final ``_truncation_note``
-        element reports how many were omitted -- nothing is dropped
-        silently.
-        Full: JSON list of raw task objects (empty list if none).
-        In either view, a last ``_stale_note`` element means your tasks could
-        not be refreshed and the list comes from an earlier copy.
+        JSON list of tasks. Outside ``full``:
+        - A task holds only ``id``, ``projectId``, ``title``, ``dueDate``,
+          ``startDate``, ``completedTime``, ``priority``, ``status``,
+          ``isAllDay``, ``timeZone``, ``tags`` and, in ``compact``,
+          ``contentPreview``. One of these left out is empty or has its usual
+          value: open, not all-day, no priority.
+        - Nothing else shows even when set, such as ``desc``, checklist
+          ``items``, reminders, the repeat rule, attachments or which task a
+          subtask belongs to.
+        - ``startDate`` is left out when it equals ``dueDate``, and
+          ``projectId`` always.
+        Dates are in UTC; ``timeZone`` is the task's own.
+        If the list is too long, the soonest-due tasks are returned and a
+        last ``_truncation_note`` element says how many were left out.
+        A last ``_stale_note`` element means your tasks could not be
+        refreshed and the list comes from an earlier copy.
         On failure: ``{"error": "...", "status": "error"}``.
 
-    Limitations:
-        - Completed tasks are NOT included.
-        - Compact output is for browsing only. To edit a task, call
-          ``ticktick_update_task`` with its id and only the fields to change.
-          Get the full content of a single task with
-          ``ticktick_get_by_id``, or pass ``detail="full"``.
-
-    Freshness:
-        Local state is synced from the server at most once per throttle
-        window (default 15s, ``TICKTICK_MCP_SYNC_TTL_SECONDS``); an edit made
-        elsewhere within that window may not be visible yet. Call
-        ``ticktick_sync`` to force an immediate refresh.
-
-    Example:
-        ticktick_get_tasks_from_project(
-            project_id="<your-project-id>"
-        )
+    To edit a task, send ``ticktick_update_task`` its id and only the fields
+    to change. ``ticktick_get_by_id`` gives one task whole; read it before
+    you add to a note or a checklist. An edit made elsewhere in the last 15
+    seconds may not show yet; ``ticktick_sync`` forces it.
     """
     try:
         detail = normalise_detail(detail)
@@ -1585,7 +1531,7 @@ async def ticktick_get_tasks_from_project(project_id: str, detail: str = DETAIL_
             tasks = []
         elif isinstance(tasks, dict):
             tasks = [tasks]
-        return render_task_list(list(tasks), detail=detail, stale_note=note)
+        return render_task_list(list(tasks), detail=detail, stale_note=note, project_id=project_id)
     except Exception as exc:
         logger.error("ticktick_get_tasks_from_project failed: %s", exc, exc_info=True)
         error = f"{exc}. {note}" if note else str(exc)
@@ -1600,49 +1546,37 @@ async def ticktick_get_tasks_from_project(project_id: str, detail: str = DETAIL_
 async def ticktick_complete_task(task_id: str) -> str:
     """Mark a task as completed.
 
-    Completing a task here also records it as processed, so it does not come
-    back from ``ticktick_get_unprocessed_completions``. That queue is for
-    completions made elsewhere, where a note may be waiting to be read.
-    There is no need to call ``ticktick_mark_completion_processed``
-    afterwards.
+    ``content`` cannot be changed afterwards, so write any resolution note
+    with ``ticktick_update_task`` BEFORE calling this.
 
     Args:
         task_id (str): The task's full ID.
 
     Returns:
         After a completion call, a JSON object carrying ``outcome``.
-        ``completed``: the task is no longer open. It has usually left the
-        active list, so no task object comes back; one that can still be read
-        is returned at status=2. If ``_verification_warnings`` says your tasks
-        could not be read back, a recurring task answers this too, without
-        its next occurrence.
-        ``completed_recurring``: the next occurrence, at status=0, with
+        ``completed``: the task is no longer open. Usually no task object
+        comes back. If ``_verification_warnings`` says your tasks could not
+        be read back, a recurring task answers this too, without its next
+        occurrence.
+        ``completed_recurring``: the next occurrence, open, with
         ``next_occurrence_id``.
         ``uncertain``: the completion did not show. A non-recurring task is
         still open, or a recurring one kept its dates.
-        ``_verification_warnings`` says which.
-        ``completion_recorded`` reports whether the local record was
-        written. Present only when a non-recurring task was seen to
-        complete, and then the task is complete whichever it says. Absent
-        wherever nothing was recorded: every recurring completion,
-        ``outcome: "uncertain"``, and one that could not be read back.
+        ``completion_recorded`` says whether it was also recorded as
+        processed, which keeps it out of
+        ``ticktick_get_unprocessed_completions``. True or false, the task is
+        complete. Absent where no record was attempted: every recurring
+        completion, ``uncertain``, and one that could not be read back.
         Missing task: ``{"status": "not_found", "error": "..."}``.
         Other failures: ``{"error": "...", "status": "error"}``, with
         ``outcome`` ``not_sent`` (safe to try again), ``refused`` (nothing
         changed) or ``unknown`` (it may be completed, so check first:
         completing a recurring task twice skips an occurrence).
 
-    Limitations:
-        - Once completed, the ``content`` field becomes immutable.
-          Update content with resolution notes BEFORE calling this tool.
-        - A recurring task's completion is never recorded, whatever the
-          outcome: completing one files the completed instance under an id
-          this tool never sees. That instance reaches the unprocessed queue.
-          Do not mark the series id processed by hand instead; it is not the
-          id the queue is showing.
-
-    Example:
-        ticktick_complete_task(task_id="60ca9dbc8f08516d9dd56324")
+    There is no need to call ``ticktick_mark_completion_processed``
+    afterwards. A recurring task's completed instance gets an id of its own,
+    and reaches the unprocessed queue under that id. Do not mark the series
+    id processed instead.
     """
     refusal = _protected_refusal((task_id,))
     if refusal is not None:
@@ -2011,10 +1945,8 @@ async def ticktick_get_all(search: str, detail: str = DETAIL_COMPACT) -> str:
     Args:
         search (str): Either ``"projects"`` or ``"tags"``
             (case-insensitive).
-        detail (str, optional): ``"compact"`` (default) or ``"full"``.
-            Accepted for parity with the other list tools and validated
-            here. It has no effect: both searches return non-task records
-            in full.
+        detail (str, optional): Takes the values the list tools do, and has
+            no effect: both searches return their records in full.
 
     Returns:
         For ``"projects"``: JSON list, inbox prepended as

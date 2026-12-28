@@ -659,108 +659,64 @@ def _confirmed_tag(client, value: Optional[str]) -> tuple[Optional[str], Optiona
 async def ticktick_filter_tasks(filter_criteria: Any, detail: str = DETAIL_COMPACT) -> str:
     """Return the tasks matching every supplied filter criterion.
 
-    Supports any combination of project, priority, tag, status, and a
-    date window applied to either the due date (open tasks) or the
-    completion timestamp (completed tasks).
-
     Args:
-        detail (str, optional): ``"compact"`` (default) or ``"full"``.
-            Compact drops the heavy ``content``/``desc``/checklist
-            ``items`` blobs and bulky sync metadata, keeping id,
-            projectId, title, dueDate, startDate, priority, status,
-            isAllDay, timeZone, tags plus a ``contentPreview`` (first
-            ~200 chars of content) so keyword search still works. Full
-            returns the raw task objects unchanged. To edit a task, call
-            ``ticktick_update_task`` with its id and only the fields to
-            change, plus ``projectId`` for a completed task.
-        filter_criteria (dict | str): A criteria object, or a JSON string
-            that decodes to one. No value below reaches the query
-            unchecked, and **any key not on this list is an error** rather
-            than something ignored, so a mistyped key fails loudly.
-            Recognised keys:
+        filter_criteria (dict | str): An object, or a JSON string of one, with
+            any of these keys. An unknown key, or a value of the wrong kind,
+            is an error.
 
-            * ``status``: ``"uncompleted"`` (default) or ``"completed"``.
-              When ``"completed"`` you should supply
-              ``completion_start_date``; without dates the result is an
-              empty list.
-            * ``project_id`` (str): Limit to tasks in this project.
-              Accepts the project's name as well as its ID
-              (case-insensitive, trimmed). Two projects sharing a
-              name is an error, not a guess, and so is a project the
-              account does not have.
-            * ``priority`` (int): 0=None, 1=Low, 3=Medium, 5=High. Must be
-              a JSON integer; the string ``"3"`` and the float ``3.0`` are
-              errors, as is any other value.
-            * ``tag_label`` (str): Tag name as TickTick shows it
-              (case-insensitive, trimmed). A tag the account does not have
-              is an error.
-            * ``due_start_date`` / ``due_end_date`` (str): ISO date or
-              datetime strings; only used when ``status='uncompleted'``.
-              A value that cannot be read as a date is an error, so a
-              window is never silently dropped, and a window that ends
-              before it begins is an error too. Bounds apply at day
-              granularity, so any time part or offset is ignored rather
-              than validated or converted.
-            * ``completion_start_date`` / ``completion_end_date`` (str):
-              ISO date or datetime strings; only used when
-              ``status='completed'``. Same date rules as above. A start
-              alone runs to today. An end alone is an error.
-            * ``tz`` (str): IANA timezone whose days the date filters mean,
-              e.g. ``"Europe/London"``. Defaults to the zone set on the
-              TickTick account. A name that does not resolve is an
-              error rather than being ignored, so results are never
-              labelled with a zone that was not applied.
-            * ``sort_by_priority`` (bool): Sort by descending priority.
-              Must be a JSON boolean; the strings ``"true"``/``"false"``
-              and ``1``/``0`` are errors.
+            * ``status``: ``"uncompleted"`` (default) or ``"completed"``,
+              which needs ``completion_start_date``: without it the result is
+              an empty list.
+            * ``project_id``: A project's ID or name.
+            * ``priority`` (int): 0=None, 1=Low, 3=Medium, 5=High.
+            * ``tag_label``: A tag's name, in any case.
+            * ``due_start_date`` / ``due_end_date``: ISO dates, both days
+              included. Ignored when ``status`` is ``"completed"``. Only the
+              day counts, not a time or an offset.
+            * ``completion_start_date`` / ``completion_end_date``: The same,
+              ignored unless ``status`` is ``"completed"``. A start alone runs
+              to today. An end alone is an error.
+            * ``tz``: IANA timezone whose days the dates mean. Defaults to
+              the TickTick account's.
+            * ``sort_by_priority`` (bool): Highest first.
+        detail (str, optional): ``"titles"`` is the shortest: ids, titles
+            and dates, with priority and tags where set. ``"compact"``
+            (default) adds ``contentPreview``, the first 200 characters of
+            ``content``, ending in ``...`` when it was cut. ``"full"`` gives
+            the raw task objects, whatever their size.
 
     Returns:
-        JSON list of matching task objects (compact by default; see
-        ``detail``). Empty list if nothing matches. If a compact result
-        would still exceed the size budget, the soonest-due matches are
-        returned and a final ``_truncation_note`` element reports how
-        many were omitted -- nothing is dropped silently. On invalid
-        input or backend failure: ``{"error": "...", "status": "error"}``.
-        Two errors carry an extra key: ``outcome:
-        "project_list_unverifiable"`` or ``"tag_list_unverifiable"`` means
-        the list could not be refreshed to confirm ``project_id`` or
-        ``tag_label``, so retry rather than concluding it is gone.
+        JSON list of tasks, empty if nothing matches. Outside ``full``:
+        - A task holds only ``id``, ``projectId``, ``title``, ``dueDate``,
+          ``startDate``, ``completedTime``, ``priority``, ``status``,
+          ``isAllDay``, ``timeZone``, ``tags`` and, in ``compact``,
+          ``contentPreview``. One of these left out is empty or has its usual
+          value: open, not all-day, no priority.
+        - Nothing else shows even when set, such as ``desc``, checklist
+          ``items``, reminders, the repeat rule, attachments or which task a
+          subtask belongs to.
+        - ``startDate`` is left out when it equals ``dueDate``, and
+          ``projectId`` when you named the project.
+        Dates are in UTC; ``timeZone`` is the task's own.
+        If the list is too long, the soonest-due tasks are returned and a
+        last ``_truncation_note`` element says how many were left out.
+        A last ``_stale_note`` element means your tasks could not be
+        refreshed and the list comes from an earlier copy.
+        Of the tasks completed on any one day, only the newest 100 come back.
+        On failure: ``{"error": "...", "status": "error"}``. With ``outcome``
+        ``project_list_unverifiable`` or ``tag_list_unverifiable``, retry:
+        the project or tag could not be checked, and may exist.
 
-    Freshness:
-        Uncompleted queries read local state, synced from the server at most
-        once per throttle window (default 15s,
-        ``TICKTICK_MCP_SYNC_TTL_SECONDS``); a change made elsewhere within
-        that window may not be visible yet -- call ``ticktick_sync`` to force
-        a refresh. If the sync failed, a last ``_stale_note`` element says
-        the list comes from an earlier copy, an empty list included.
-        Completed queries are always fetched live.
+    To edit a task, send ``ticktick_update_task`` its id and only the fields
+    to change, plus ``projectId`` for a completed task. ``ticktick_get_by_id``
+    gives one open task whole, and ``detail="full"`` here a completed one;
+    read it before you add to a note or a checklist. An edit made to an open
+    task elsewhere in the last 15 seconds may not show yet; ``ticktick_sync``
+    forces it.
 
-    Limitations:
-        - TickTick answers at most 100 completed tasks at a time. A
-          completion window holding more is read in parts, except within a
-          single day, where only that day's newest 100 are returned.
-        - Filtering happens client-side after the fetch, so additional
-          criteria do not reduce the number of network requests.
-        - Compact output is for browsing only; full content for one task
-          is available via ``ticktick_get_by_id`` or ``detail="full"``.
-
-    Agent Usage Guide:
-        - List open tasks in a project:
-            ``{"status": "uncompleted", "project_id": "<id>"}``
-        - List completed tasks in the last 7 days:
-            ``{
-                "status": "completed",
-                "project_id": "<id>",
-                "completion_start_date": "2026-05-21",
-                "completion_end_date":   "2026-05-28"
-            }``
-        - Find high-priority open tasks due this month, sorted:
-            ``{
-                "priority": 5,
-                "due_start_date": "2026-05-01",
-                "due_end_date":   "2026-05-31",
-                "sort_by_priority": true
-            }``
+    Example, tasks completed since a date:
+        ``{"status": "completed", "project_id": "Home",
+        "completion_start_date": "2026-05-21"}``
     """
     client = TickTickClientSingleton.get_client()
 
@@ -805,4 +761,6 @@ async def ticktick_filter_tasks(filter_criteria: Any, detail: str = DETAIL_COMPA
         logger.error("ticktick_filter_tasks: unexpected error: %s", exc, exc_info=True)
         return format_response({"error": f"unexpected error: {exc}", "status": "error"})
 
-    return render_task_list(results, detail=detail, stale_note=note)
+    return render_task_list(
+        results, detail=detail, stale_note=note, project_id=property_filter.project_id
+    )
