@@ -1,14 +1,17 @@
 """A failed OAuth exchange must not disclose the client secret or the code.
 
 ``ticktick-py`` sends both in the query string, so ``requests`` puts them in
-its error and ``urllib3`` in each retry warning. These drive the real libraries
-against a closed loopback port, because the text to redact is theirs.
+its error and ``urllib3`` in its warnings. These drive the real libraries
+against a loopback port, because the text to redact is theirs.
 """
 
 import asyncio
+import http.server
 import json
 import logging
 import socket
+import threading
+from contextlib import contextmanager
 from unittest.mock import patch
 
 import pytest
@@ -39,12 +42,9 @@ def _reset_singleton():
     reset()
 
 
-@pytest.fixture
-def failing_exchange(tmp_path):
-    """OAuth2 stands in for ticktick-py's token request, on a port nobody holds."""
-    with socket.socket() as probe:
-        probe.bind(("127.0.0.1", 0))
-        port = probe.getsockname()[1]
+@contextmanager
+def _exchange_on(port, config_dir):
+    """OAuth2 stands in for ticktick-py's token request."""
 
     def exchange(**_):
         session = requests.Session()
@@ -57,9 +57,37 @@ def failing_exchange(tmp_path):
 
     with (
         patch.object(client_module, "OAuth2", exchange),
-        patch.object(client_module, "dotenv_dir_path", tmp_path),
+        patch.object(client_module, "dotenv_dir_path", config_dir),
     ):
         yield
+
+
+@pytest.fixture
+def failing_exchange(tmp_path):
+    """The request goes to a port nobody holds."""
+    with socket.socket() as probe:
+        probe.bind(("127.0.0.1", 0))
+        port = probe.getsockname()[1]
+    with _exchange_on(port, tmp_path):
+        yield
+
+
+class _MalformedHeader(http.server.BaseHTTPRequestHandler):
+    def log_message(self, *args):
+        pass
+
+    def do_POST(self):
+        self.wfile.write(b"HTTP/1.1 200 OK\r\nno colon here\r\nContent-Length: 0\r\n\r\n")
+
+
+@pytest.fixture
+def malformed_reply(tmp_path):
+    """The request succeeds, and urllib3 logs its URL over a header it cannot parse."""
+    with http.server.HTTPServer(("127.0.0.1", 0), _MalformedHeader) as server:
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        with _exchange_on(server.server_port, tmp_path):
+            yield
+        server.shutdown()
 
 
 def _assert_clean(text):
@@ -100,6 +128,14 @@ def test_the_log_is_redacted_traceback_and_retry_warnings_included(failing_excha
     _assert_clean(caplog.text)
     # A handler that formats exceptions itself would print the original.
     assert not [r for r in caplog.records if r.name == "ticktick_mcp.client" and r.exc_info]
+
+
+def test_a_reply_with_a_malformed_header_logs_no_secret(malformed_reply, caplog):
+    with caplog.at_level(logging.DEBUG):
+        TickTickClientSingleton.get_client()
+
+    assert "Failed to parse headers" in caplog.text
+    _assert_clean(caplog.text)
 
 
 @pytest.mark.parametrize(

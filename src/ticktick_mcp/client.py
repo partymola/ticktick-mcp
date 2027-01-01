@@ -51,10 +51,11 @@ class _RedactCredentials(logging.Filter):
         return True
 
 
-# A logger's filter does not see its children's records, so each logger that
-# writes the URL is named: urllib3 logs it on every retry.
-for _name in (__name__, "urllib3.connectionpool", "urllib3.util.retry"):
-    logging.getLogger(_name).addFilter(_RedactCredentials())
+# A logger's filter does not see its children's records, and which urllib3
+# module logs the URL changes between releases, so every one of them gets it.
+for _name in list(logging.root.manager.loggerDict):
+    if _name == __name__ or _name.startswith("urllib3."):
+        logging.getLogger(_name).addFilter(_RedactCredentials())
 
 
 class TickTickHTTPError(RuntimeError):
@@ -101,7 +102,7 @@ def _new_session():
     """
     session = requests_retry_session(retries=1)
     for adapter in session.adapters.values():
-        # Obeyed, it is an uncapped sleep on the event loop.
+        # Obeyed, it can sleep on the event loop for hours.
         adapter.max_retries.respect_retry_after_header = False
     session.request = functools.partial(session.request, timeout=_CONNECT_AND_READ_SECONDS)
     return session

@@ -115,7 +115,7 @@ def test_a_proxy_that_refused_the_connection_sent_nothing(closed):
 
 
 def test_a_proxy_that_dropped_the_request_may_have_passed_it_on(server):
-    """urllib3 words this one "Cannot connect to proxy" too."""
+    """urllib3 words this one as a failure to connect to the proxy too."""
     proxies = {"http": server}
     write = _outcome(lambda: _post("http://ticktick.invalid/reset", proxies=proxies))
     assert write == "unknown"
