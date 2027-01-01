@@ -5,6 +5,23 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.9.1] - 2027-01-01
+
+This release updates the parts that talk to TickTick over the internet. You should not notice a difference.
+
+### When the server connects to TickTick
+
+- **Up-to-date connections**
+  - Requests to TickTick go through current releases of `requests` and `urllib3`. The ones before them have published security advisories.
+  - Your client secret is hidden in more of the connection messages the server can log.
+- **If your network inspects secure traffic**
+  - A company proxy that uses its own certificate may now be refused. The error names a missing "Authority Key Identifier". Whoever runs the proxy needs to reissue its certificate.
+
+### For developers
+
+- `ticktick-py` is pinned to a commit that needs `requests` 2.34.2 and `urllib3` 2.8.1.
+- The indirect packages in `uv.lock` are refreshed, `cryptography`, `pyjwt` and `starlette` among them. On an Intel Mac, `uv sync` builds `cryptography` from source.
+
 ## [0.9.0] - 2026-12-28
 
 Answers about your tasks are shorter in this release, so they take up less of a conversation.
@@ -373,7 +390,8 @@ A small release: the container image moves to a newer Python, and a client can n
 - Routable-reopen guidance: `ticktick_update_task` returns `outcome: "needs_project_id"` when the target id is not in local sync state (`get_by_id` returns `{}`, typical for a completed recurring-history occurrence) and no `projectId` was supplied - the projectId-less open-API update would silently no-op, so the tool skips the futile POST and asks for a `projectId` (which lets the reopen succeed) instead of dead-end retry advice.
 - Recurring reopen guard: `ticktick_update_task` returns `outcome: "reopen_no_effect"` (an error) when the only substantive change is `status:0` on a recurring task that has already rolled forward - such a "reopen" of the series id changes nothing and does not undo the completion, so it is refused with an explanation instead of reading as success. Updates that also change another field proceed unchanged.
 
-[Unreleased]: https://github.com/partymola/ticktick-mcp/compare/v0.9.0...HEAD
+[Unreleased]: https://github.com/partymola/ticktick-mcp/compare/v0.9.1...HEAD
+[0.9.1]: https://github.com/partymola/ticktick-mcp/compare/v0.9.0...v0.9.1
 [0.9.0]: https://github.com/partymola/ticktick-mcp/compare/v0.8.0...v0.9.0
 [0.8.0]: https://github.com/partymola/ticktick-mcp/compare/v0.7.2...v0.8.0
 [0.7.2]: https://github.com/partymola/ticktick-mcp/compare/v0.7.1...v0.7.2
