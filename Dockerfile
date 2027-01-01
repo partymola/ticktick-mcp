@@ -11,7 +11,7 @@ FROM ghcr.io/astral-sh/uv:0.14.0@sha256:63f073253f2826c7776cfd6072c08003422c4ada
 # a version one already exists for, and a closed one still counts. So once a
 # floating tag's pull request is closed, no later rebuild of it is offered. Both
 # stages must move together, or the build and runtime images diverge.
-FROM python:3.15.2-slim@sha256:08a4c22c92b79ec821a7ad49768480039ee5b7accac3955228e75366e30abc8e AS build
+FROM python:3.15.3-slim@sha256:0f67aa500f18586fe4e9bb124c4431661e28e5254fddab76027fc8b8fc751b8a AS build
 
 COPY --from=uv /uv /bin/uv
 
@@ -27,7 +27,7 @@ RUN uv sync --frozen --no-dev
 
 # Runtime stage: no git, just the built virtualenv and source. Patch tag for
 # the reason given on the build stage, and it must match it.
-FROM python:3.15.2-slim@sha256:08a4c22c92b79ec821a7ad49768480039ee5b7accac3955228e75366e30abc8e
+FROM python:3.15.3-slim@sha256:0f67aa500f18586fe4e9bb124c4431661e28e5254fddab76027fc8b8fc751b8a
 
 WORKDIR /app
 
